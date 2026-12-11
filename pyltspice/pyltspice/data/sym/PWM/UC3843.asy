@@ -1,0 +1,34 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -96 -96 96 96
+WINDOW 0 0 -112 Center 2
+WINDOW 3 0 0 Center 2
+SYMATTR Value UC3843
+SYMATTR Prefix X
+SYMATTR SpiceModel UC3843
+SYMATTR ModelFile tuxspice_pwm_audio.lib
+SYMATTR Description Current-mode PWM controller (UVLO 8.4V/7.6V, up to ~100% duty, 5V VREF, 1V ISENSE). TuxSpice model.
+PIN -96 -48 LEFT 8
+PINATTR PinName COMP
+PINATTR SpiceOrder 1
+PIN -96 -16 LEFT 8
+PINATTR PinName VFB
+PINATTR SpiceOrder 2
+PIN -96 16 LEFT 8
+PINATTR PinName ISENSE
+PINATTR SpiceOrder 3
+PIN -96 48 LEFT 8
+PINATTR PinName RTCT
+PINATTR SpiceOrder 4
+PIN 0 96 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 5
+PIN 96 32 RIGHT 8
+PINATTR PinName OUT
+PINATTR SpiceOrder 6
+PIN 0 -96 TOP 8
+PINATTR PinName VCC
+PINATTR SpiceOrder 7
+PIN 96 -32 RIGHT 8
+PINATTR PinName VREF
+PINATTR SpiceOrder 8

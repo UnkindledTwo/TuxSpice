@@ -136,29 +136,58 @@ def _standard_cards():
     return cards
 
 
-@lru_cache(maxsize=1)
-def model_catalog():
-    """Every part in the model-card libraries, for the Pick New Transistor/Diode/... dialog:
-    [{name, kind (npn, pnp, d, vdmos, njf, pjf...), params {lower: value}, library}], first
-    definition of a name only (LTspice's before TuxSpice's)."""
+USER_FILES = ("user.dio", "user.bjt", "user.mos", "user.jft")
+
+
+def _user_stamps(user_dir) -> tuple:
+    """Cache key for user.* model files: (filename, mtime_ns, size) per file."""
+    if not user_dir:
+        return ()
+    base = Path(user_dir)
+    out = []
+    for f in USER_FILES:
+        p = base / f
+        try:
+            st = p.stat()
+            out.append((f, st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((f, 0, 0))
+    return tuple(out)
+
+
+def _parse_catalog_file(p: Path, lib: str, out: list, seen: set):
+    for line in join_continuations(decode(p.read_bytes())[0]):
+        m = re.match(r"\s*\.model\s+(\S+)\s+(?:ako:\s*\S+\s+)?([a-zA-Z]+)\s*\(?(.*?)\)?\s*$", line, re.I)
+        if not m or m.group(1).lower() in seen:
+            continue
+        seen.add(m.group(1).lower())
+        params = {k.lower(): v for k, v in re.findall(r"([A-Za-z_][\w.]*)\s*=\s*(\"[^\"]*\"|\S+)", m.group(3))}
+        flags = {t.lower() for t in re.split(r"[\s,]+", re.sub(r"\S+\s*=\s*\S+", "", m.group(3))) if t}
+        out.append({"name": m.group(1), "kind": m.group(2).lower(), "params": params,
+                    "pchan": "pchan" in flags, "library": lib})
+
+
+@lru_cache(maxsize=4)
+def _model_catalog_cached(user_dir_str: str, stamps: tuple):
     out, seen = [], set()
+    if user_dir_str:
+        base = Path(user_dir_str)
+        for fname, mtime, _size in stamps:
+            if mtime:
+                _parse_catalog_file(base / fname, "User", out, seen)
     for p in model_card_files():
         if not p.exists():
             continue
         lib = "TuxSpice" if p.parent == config.BUNDLED_MODELS else "LTspice"
-        for line in join_continuations(decode(p.read_bytes())[0]):
-            m = re.match(r"\s*\.model\s+(\S+)\s+(?:ako:\s*\S+\s+)?([a-zA-Z]+)\s*\(?(.*?)\)?\s*$", line, re.I)
-            if not m or m.group(1).lower() in seen:
-                continue
-            seen.add(m.group(1).lower())
-            params = {k.lower(): v for k, v in re.findall(r"([A-Za-z_][\w.]*)\s*=\s*(\"[^\"]*\"|\S+)", m.group(3))}
-            flags = {t.lower() for t in re.split(r"[\s,]+", re.sub(r"\S+\s*=\s*\S+", "", m.group(3))) if t}
-            out.append({"name": m.group(1), "kind": m.group(2).lower(), "params": params,
-                        "pchan": "pchan" in flags, "library": lib})
-    return out
+        _parse_catalog_file(p, lib, out, seen)
+    return tuple(out)
 
 
-USER_FILES = ("user.dio", "user.bjt", "user.mos", "user.jft")
+def model_catalog(user_dir=None):
+    """Every part in the model-card libraries, for the Pick New Transistor/Diode/... dialog:
+    [{name, kind (npn, pnp, d, vdmos, njf, pjf...), params {lower: value}, library}], first
+    definition of a name only (User before LTspice before TuxSpice)."""
+    return list(_model_catalog_cached(str(user_dir) if user_dir else "", _user_stamps(user_dir)))
 
 
 def user_model(name: str, user_dir) -> str | None:
@@ -166,15 +195,14 @@ def user_model(name: str, user_dir) -> str | None:
     User files); these take precedence over the standard libraries."""
     if not user_dir:
         return None
-    cards = _user_cards(str(user_dir), tuple(
-        (f, (Path(user_dir) / f).stat().st_mtime if (Path(user_dir) / f).exists() else 0) for f in USER_FILES))
+    cards = _user_cards(str(user_dir), _user_stamps(user_dir))
     return cards.get(name.lower())
 
 
 @lru_cache(maxsize=4)
 def _user_cards(user_dir: str, stamps):
     cards = {}
-    for fname, stamp in stamps:
+    for fname, stamp, _size in stamps:
         if not stamp:
             continue
         for line in join_continuations(decode((Path(user_dir) / fname).read_bytes())[0]):
@@ -189,7 +217,7 @@ def standard_model(name: str) -> str | None:
     return _standard_cards().get(name.lower())
 
 
-LIB_CACHE_VERSION = "58"     # bump when rewrite_device_line changes
+LIB_CACHE_VERSION = "59"     # bump when rewrite_device_line changes
 
 
 def passed_params(lines) -> dict:
@@ -241,6 +269,25 @@ def clone_for(p: Path) -> Path | None:
     return c if c.exists() else None
 
 
+def _prepare_clone(cp: Path, passed: dict | None = None) -> Path:
+    """Apply undot_subckt_names and declare_passed_params to an ngspice-native clone when needed."""
+    text = cp.read_text()
+    subckts = re.findall(r"(?im)^\s*\.subckt\s+(\S+)", text)
+    defined = {s.lower().replace(".", "_") for s in subckts}
+    rel = {k: v for k, v in (passed or {}).items() if k in defined}
+    if not rel and not any("." in s for s in subckts):
+        return cp
+    cache = config.DATA_DIR / "cache" / "clones"
+    cache.mkdir(parents=True, exist_ok=True)
+    sig = sorted((k, sorted(v)) for k, v in rel.items())
+    key = hashlib.md5(f"{cp}|{sig}".encode()).hexdigest()[:10]
+    out = cache / f"{key}_{cp.name}"
+    if not out.exists() or out.stat().st_mtime < cp.stat().st_mtime:
+        lines = declare_passed_params(undot_subckt_names(text.splitlines()), rel)
+        out.write_text("\n".join(lines) + "\n")
+    return out
+
+
 def _nested_include(name, parent: Path, warnings, errors, passed, seen) -> str:
     """'.lib UniversalOpAmp2.lib' inside a library (AD8310.lib): resolve it like the netlist's
     own .lib lines and include an ngspice-readable copy."""
@@ -253,7 +300,7 @@ def _nested_include(name, parent: Path, warnings, errors, passed, seen) -> str:
         if clone_for(p):
             if warnings is not None:
                 warnings.append(f"{p.name}: encrypted; using TuxSpice's behavioural clone")
-            return f'.include "{clone_for(p)}"'
+            return f'.include "{_prepare_clone(clone_for(p), passed)}"'
         if errors is not None:
             errors.append(f"{p.name} is an encrypted Analog Devices model; it only runs inside LTspice.")
         return f"* encrypted include {name}"
@@ -270,7 +317,7 @@ def ngspice_readable(p: Path, warnings=None, errors=None, passed=None, _seen=fro
     utf16 = len(data) > 1 and (data[1] == 0 or data[:2] == b"\xff\xfe")
     defined = {m.lower().replace(".", "_") for m in re.findall(r"(?im)^\s*\.subckt\s+(\S+)", text)}
     passed = {k: v for k, v in (passed or {}).items() if k in defined}
-    needs = utf16 or "\u00b5" in text or re.search(r"(?im)^\s*\.(lib|inc)|^\s*a|table\s*\(|^\s*\.model\s+\S+\s+sw|rser|rpar|cpar|lser|noiseless|\w\s+\(|^\s*\.param|;|^\s*k|laplace|wavefile|igbt|vdmos|vfwd|ron", text)
+    needs = utf16 or "\u00b5" in text or re.search(r"(?im)^\s*\.(lib|inc)|^\s*a|table\s*=?\s*\(|pwl\s*\(|^\s*\.model\s+\S+\s+sw|rser|rpar|cpar|lser|noiseless|\w\s+\(|^\s*\.param|;|^\s*k|laplace|wavefile|igbt|vdmos|vfwd|ron", text)
     if not needs and not passed and text.isascii():
         return p
     cache = config.DATA_DIR / "cache" / "libs"
@@ -347,6 +394,12 @@ def fix_expressions(line: str) -> str:
         # help (B. Arbitrary Behavioral Source): smallsig() is 1 during .ac/.noise, else 0;
         # translate() defines lt_smallsig for the analysis being run
         line = re.sub(r"(?i)\bsmallsig\s*\(\s*\)", "{lt_smallsig}", line)
+    if line.lstrip().lower().startswith(".model"):
+        opens, closes = line.count("("), line.count(")")
+        if opens == closes + 1 and not line.rstrip().endswith(")"):
+            line = line.rstrip() + ")"
+        elif opens == 0 and closes == 1 and line.rstrip().endswith(")"):
+            line = line.rstrip()[:-1].rstrip()
     if "{" in line:
         line = flatten_braces(line)
     return line
@@ -504,6 +557,8 @@ def _split_args(s):
 def expand_table_calls(line: str) -> str:
     """table(x, x1, y1, x2, y2, ...) -> piecewise-linear nested ternary expression.
     Element-level 'G a b c d table(...)' is left for adevices.convert_table."""
+    if adevices._TABLE.match(line.strip()):
+        return line
     out, i = "", 0
     low = line.lower()
     while True:
@@ -594,7 +649,7 @@ def rewrite_device_line(line: str, warnings: list, errors: list, search_dirs=())
     if head in "clv" and len(tok) >= 4:
         pos, params = _split_params(tok[3:])
         if head == "v":
-            pos = [re.sub(r"(?i)^sine\(", "sin(", p) for p in pos]
+            pos = [_resolve_pwl_relative(re.sub(r"(?i)^sine\(", "sin(", p)) for p in pos]
         pos = [p for p in pos if p.lower() != "noiseless"]
         tail, extra = _parasitics(tok[0], tok[1], tok[2], params)
         return [" ".join([tok[0], tok[1], tail] + pos + _keep_params(params, head))] + extra
@@ -655,9 +710,42 @@ def rewrite_device_line(line: str, warnings: list, errors: list, search_dirs=())
         conv = _threshold_vccs(tok)
         if conv:
             return [conv]
+    if head == "i" and "pwl" in stripped.lower():
+        new_line = _resolve_pwl_relative(stripped)
+        if new_line != stripped:
+            tok = _tokenize(new_line)
+            if not any(t.lower() == "load" for t in tok[3:]):
+                return [new_line]
     if head == "i" and any(t.lower() == "load" for t in tok[3:]):
         return _load_current_source(tok, warnings)
     return None
+
+
+_PWL_CALL = re.compile(r"(?i)\bpwl\s*\(([^()]*)\)")
+
+
+def _resolve_pwl_relative(text: str) -> str:
+    """LTspice PWL allows '+dt' for a time point relative to the previous time point
+    (e.g. 'PWL(0 1 1m 1 +1n 5)'). ngspice reads '+1n' as absolute 1 ns (non-increasing)."""
+    def repl(m):
+        tokens = m.group(1).replace(",", " ").split()
+        if len(tokens) < 2 or not any(t.startswith("+") for t in tokens[0::2]):
+            return m.group(0)
+        out, prev = [], None
+        for i in range(0, len(tokens) - 1, 2):
+            t_tok, v_tok = tokens[i], tokens[i + 1]
+            if t_tok.startswith("+") and prev is not None:
+                dt = spicenum.parse(t_tok[1:])
+                if dt is not None:
+                    prev = prev + dt
+                    out += [f"{prev:.15g}", v_tok]
+                    continue
+            prev = spicenum.parse(t_tok)
+            out += [t_tok, v_tok]
+        if len(tokens) % 2:
+            out.append(tokens[-1])
+        return f"PWL({' '.join(out)})"
+    return _PWL_CALL.sub(repl, text)
 
 
 _DYNAMIC = re.compile(r"(?i)\b(v|i)\s*\(|\btime\b|(?<![\w.])x(?![\w(])")
@@ -1204,6 +1292,7 @@ def translate(text: str, search_dirs=(), default_devices=True, default_libraries
     title = lines[0] if lines else "* netlist"
     in_subckt = 0
     passed = passed_params(lines)
+    clone_maxstep: float | None = None
 
     for raw in lines[1:]:
         raw = fix_expressions(raw)
@@ -1248,9 +1337,15 @@ def translate(text: str, search_dirs=(), default_devices=True, default_libraries
                     if str(p) not in includes:
                         includes.append(str(p))
                         tr.warnings.append(f"{p.name}: encrypted; using TuxSpice's behavioural clone")
-                        out.append(f'.include "{clone_for(p)}"')
-                        defined_subckts |= {m.group(1).lower() for m in re.finditer(
-                            r"(?im)^\.subckt\s+(\S+)", clone_for(p).read_text())}
+                        cp = clone_for(p)
+                        ctext = cp.read_text()
+                        out.append(f'.include "{_prepare_clone(cp, passed)}"')
+                        defined_subckts |= {m.group(1).lower().replace(".", "_") for m in re.finditer(
+                            r"(?im)^\.subckt\s+(\S+)", ctext)}
+                        for m in re.finditer(r"(?im)^\*\s*tuxspice:\s*maxstep=(\S+)", ctext):
+                            v = spicenum.parse(m.group(1))
+                            if v and v > 0:
+                                clone_maxstep = v if clone_maxstep is None else min(clone_maxstep, v)
                     continue
                 if encrypted:
                     tr.errors.append(f"{p.name} is an encrypted Analog Devices model; "
@@ -1326,7 +1421,7 @@ def translate(text: str, search_dirs=(), default_devices=True, default_libraries
                     tr.warnings.append(f".loadbias: {name} not found (run once with .savebias first)")
                 else:
                     out.append(f'.include "{p.resolve()}"')
-            elif head in (".wave", ".net", ".probe", ".loadbias", ".savebias"):
+            elif head in (".wave", ".net", ".probe", ".loadbias", ".savebias", ".softstart"):
                 tr.warnings.append(f"{head} is not supported by ngspice and was ignored")
             else:
                 out.append(line)
@@ -1347,7 +1442,7 @@ def translate(text: str, search_dirs=(), default_devices=True, default_libraries
                 # Q and M take an optional 4th node: tok[nn+1] is that node when it is
                 # not a known model and is itself followed by a model-like identifier
                 if letter in "qm" and len(tok) > nn + 2 \
-                        and not _is_known_model(tok[nn + 1], defined_models) \
+                        and not _is_known_model(tok[nn + 1], defined_models, user_dir if default_libraries else None) \
                         and not _looks_like_value(tok[nn + 2]):
                     model_idx = nn + 2
                 used_models.setdefault(tok[model_idx].lower(), letter)
@@ -1397,6 +1492,8 @@ def translate(text: str, search_dirs=(), default_devices=True, default_libraries
     out = declare_passed_params(out, passed)
     if tr.startup:
         out = startup_ramps(out)
+    if clone_maxstep is not None:
+        out = _apply_maxstep(out, clone_maxstep)
     used = funcs_used("\n".join(out))
     # scan the rewritten copies (and their nested includes): rewrites can introduce helpers
     pending = re.findall(r'^\.include "([^"]+)"', "\n".join(out), re.M)
@@ -1452,9 +1549,9 @@ def _looks_like_value(t):
     return t.startswith("{") or "=" in t or spicenum.parse(t) is not None
 
 
-def _is_known_model(t, defined):
+def _is_known_model(t, defined, user_dir=None):
     t = t.lower()
-    return t in defined or t in BUILTIN_MODELS or standard_model(t) is not None
+    return t in defined or t in BUILTIN_MODELS or user_model(t, user_dir) is not None or standard_model(t) is not None
 
 
 def startup_ramps(lines):
@@ -1473,6 +1570,28 @@ def startup_ramps(lines):
             if m and spicenum.parse(m.group(2)) is not None:
                 line = f"{m.group(1)} PWL(0 0 20u {spicenum.parse(m.group(2)):.12g})"
         out.append(line)
+    return out
+
+
+def _apply_maxstep(lines, tmax: float):
+    """Cap the .tran maximum internal timestep (4th arg) when a behavioural clone requests it."""
+    out = []
+    for l in lines:
+        if l.lower().startswith(".tran "):
+            tok = l.split()
+            mods = [t for t in tok[1:] if t.lower() == "uic"]
+            args = [t for t in tok[1:] if t.lower() != "uic"]
+            if len(args) == 2:
+                args += ["0", f"{tmax:.6g}"]
+            elif len(args) == 3:
+                args += [f"{tmax:.6g}"]
+            elif len(args) >= 4:
+                cur = spicenum.parse(args[3])
+                if cur is None or cur <= 0 or cur > tmax:
+                    args[3] = f"{tmax:.6g}"
+            out.append(" ".join([".tran"] + args + mods))
+        else:
+            out.append(l)
     return out
 
 

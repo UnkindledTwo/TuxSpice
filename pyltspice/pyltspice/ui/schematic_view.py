@@ -1,4 +1,7 @@
 """Schematic scene (model -> items) and the zoom/pan view."""
+from dataclasses import dataclass
+import math
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QPainter, QPen, QTransform
 from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
@@ -6,10 +9,19 @@ from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
 from ..model import asc
 from ..model.geometry import GRID, apply, orient_matrix
 from ..model.library import default_library, sch_dirs
-from ..model.netlist import connectivity
+from ..model.netlist import _on_segment, connectivity
 from .items import (DataFlagItem, FlagItem, GraphicItem, JunctionItem, SymbolItem,
                     TextItem, WireItem)
 from .theme import theme
+
+
+@dataclass
+class SnapTarget:
+    """Magnetic snap target for wires, net labels, and GND."""
+    kind: str                # "pin", "wire", or "flag"
+    point: tuple             # (x, y) integer scene coordinates
+    wire: object = None      # asc.Wire when kind == "wire"
+    net: str | None = None   # existing net name at this target, if known
 
 _DIRS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 _OPP = {"up": "down", "down": "up", "left": "right", "right": "left"}
@@ -75,6 +87,13 @@ class SchematicScene(QGraphicsScene):
             for (x, y), (ox, oy) in (((w.x1, w.y1), (w.x2, w.y2)), ((w.x2, w.y2), (w.x1, w.y1))):
                 if (x, y) != (ox, oy):
                     out.setdefault((x, y), []).append(_dir_of(ox - x, oy - y))
+        for f in self.sch.flags:
+            pt = (f.x, f.y)
+            for w in self.sch.wires:
+                if _on_segment(f.x, f.y, w):
+                    d1 = _dir_of(w.x1 - f.x, w.y1 - f.y)
+                    d2 = _dir_of(w.x2 - f.x, w.y2 - f.y)
+                    out.setdefault(pt, []).extend((d1, d2))
         for pr in self.conn.pins:
             inst = pr.inst
             dx, dy = inst.x - pr.point[0], inst.y - pr.point[1]
@@ -87,6 +106,33 @@ class SchematicScene(QGraphicsScene):
             if dx or dy:
                 out.setdefault(pr.point, []).append(_dir_of(dx, dy))
         return out
+
+    def label_dir_at(self, x: int, y: int) -> str:
+        """Best free direction for a net label anchored at (x, y)."""
+        dirs = []
+        pt = (x, y)
+        for w in self.sch.wires:
+            if (w.x1, w.y1) == pt and (w.x2, w.y2) != pt:
+                dirs.append(_dir_of(w.x2 - x, w.y2 - y))
+            elif (w.x2, w.y2) == pt and (w.x1, w.y1) != pt:
+                dirs.append(_dir_of(w.x1 - x, w.y1 - y))
+            elif _on_segment(x, y, w):
+                dirs.append(_dir_of(w.x1 - x, w.y1 - y))
+                dirs.append(_dir_of(w.x2 - x, w.y2 - y))
+        if self.conn is not None:
+            for pr in self.conn.pins:
+                if pr.point != pt:
+                    continue
+                inst = pr.inst
+                dx, dy = inst.x - x, inst.y - y
+                sym = self.lib.get(inst.symbol, self.local_dirs)
+                if sym is not None:
+                    x0, y0, x1, y1 = sym.bbox()
+                    cx, cy = apply(orient_matrix(inst.orient), (x0 + x1) / 2, (y0 + y1) / 2)
+                    dx, dy = inst.x + cx - x, inst.y + cy - y
+                if dx or dy:
+                    dirs.append(_dir_of(dx, dy))
+        return self._label_dir(dirs)
 
     def data_flag_text(self, d: asc.DataFlag):
         """Value shown by a data flag: the node voltage there (empty expression) or
@@ -140,6 +186,8 @@ class SchematicScene(QGraphicsScene):
 class SchematicView(QGraphicsView):
     """Wheel zooms about the cursor, left-drag on empty paper pans (as in LTspice)."""
     mouse_moved = Signal(float, float)
+    mouse_left = Signal()
+    zoom_changed = Signal(float)
     files_dropped = Signal(list)       # local files dropped on the sheet (TuxSpice: model files)
     ZOOM_STEP = 1.25
 
@@ -203,6 +251,7 @@ class SchematicView(QGraphicsView):
             t, center = self._history.pop()
             self.setTransform(t)
             self.centerOn(center)
+            self.zoom_changed.emit(self.transform().m11())
 
     def zoom_to_fit(self):
         self.remember_view()
@@ -213,6 +262,7 @@ class SchematicView(QGraphicsView):
         if rect.isEmpty():
             rect = QRectF(-400, -300, 800, 600)
         self.fitInView(rect.adjusted(-48, -48, 48, 48), Qt.KeepAspectRatio)
+        self.zoom_changed.emit(self.transform().m11())
 
     def zoom(self, factor, about: QPointF | None = None):
         self.remember_view()
@@ -225,6 +275,7 @@ class SchematicView(QGraphicsView):
         self.scale(factor, factor)
         delta = self.mapToScene(vp) - about
         self.translate(delta.x(), delta.y())
+        self.zoom_changed.emit(self.transform().m11())
 
     def pan_by(self, dx, dy):
         """Move the paper by (dx, dy) screen pixels."""
@@ -233,6 +284,89 @@ class SchematicView(QGraphicsView):
 
     def snap(self, p: QPointF) -> QPointF:
         return QPointF(round(p.x() / GRID) * GRID, round(p.y() / GRID) * GRID)
+
+    def snap_net(self, p: QPointF, max_dist: float | None = None):
+        """Magnetically snap `p` onto a nearby component pin or wire segment.
+
+        Returns `(snapped_point, SnapTarget | None)`. When snapped onto a wire segment,
+        the returned integer point is guaranteed to lie on the wire (endpoint or exact
+        collinear interior point) so `model.netlist.connectivity` attaches the net.
+        """
+        sc = self.scene()
+        conn = sc.conn if sc is not None else None
+        if max_dist is None:
+            scale = max(self.transform().m11(), 0.1)
+            radius = max(1.5 * GRID, min(3.0 * GRID, 18.0 / scale))
+        else:
+            radius = float(max_dist)
+
+        best_score = float("inf")
+        best_target = None
+
+        # 1. Component pins (slight priority over wire interiors when equally close)
+        if conn is not None:
+            for pr in conn.pins:
+                px, py = pr.point
+                d = math.hypot(p.x() - px, p.y() - py)
+                if d <= radius:
+                    score = d - 4.0
+                    if score < best_score:
+                        best_score = score
+                        best_target = SnapTarget("pin", (px, py), None, conn.net_at(px, py))
+
+        # 1b. Standalone flags / GND anchors
+        if sc is not None:
+            for f in sc.sch.flags:
+                d = math.hypot(p.x() - f.x, p.y() - f.y)
+                if d <= radius:
+                    score = d - 2.0
+                    if score < best_score:
+                        best_score = score
+                        net = conn.net_at(f.x, f.y) if conn is not None else f.name
+                        best_target = SnapTarget("flag", (f.x, f.y), None, net)
+
+        # 2. Wire segments & endpoints
+        if sc is not None:
+            for w in sc.sch.wires:
+                if w.y1 == w.y2:
+                    x_lo, x_hi = (w.x1, w.x2) if w.x1 <= w.x2 else (w.x2, w.x1)
+                    cx = max(x_lo, min(x_hi, p.x()))
+                    seg_d = math.hypot(p.x() - cx, p.y() - w.y1)
+                    if seg_d <= radius and seg_d < best_score:
+                        sx = int(max(x_lo, min(x_hi, round(p.x() / GRID) * GRID)))
+                        sy = int(w.y1)
+                        best_score = seg_d
+                        net = conn.net_at(w.x1, w.y1) if conn is not None else None
+                        best_target = SnapTarget("wire", (sx, sy), w, net)
+                elif w.x1 == w.x2:
+                    y_lo, y_hi = (w.y1, w.y2) if w.y1 <= w.y2 else (w.y2, w.y1)
+                    cy = max(y_lo, min(y_hi, p.y()))
+                    seg_d = math.hypot(p.x() - w.x1, p.y() - cy)
+                    if seg_d <= radius and seg_d < best_score:
+                        sx = int(w.x1)
+                        sy = int(max(y_lo, min(y_hi, round(p.y() / GRID) * GRID)))
+                        best_score = seg_d
+                        net = conn.net_at(w.x1, w.y1) if conn is not None else None
+                        best_target = SnapTarget("wire", (sx, sy), w, net)
+                else:
+                    dx, dy = w.x2 - w.x1, w.y2 - w.y1
+                    L2 = dx * dx + dy * dy
+                    if L2 == 0:
+                        continue
+                    t = max(0.0, min(1.0, ((p.x() - w.x1) * dx + (p.y() - w.y1) * dy) / L2))
+                    seg_d = math.hypot(p.x() - (w.x1 + t * dx), p.y() - (w.y1 + t * dy))
+                    if seg_d <= radius and seg_d < best_score:
+                        g = math.gcd(abs(dx), abs(dy))
+                        k = round(t * g)
+                        sx = int(w.x1 + k * (dx // g))
+                        sy = int(w.y1 + k * (dy // g))
+                        best_score = seg_d
+                        net = conn.net_at(w.x1, w.y1) if conn is not None else None
+                        best_target = SnapTarget("wire", (sx, sy), w, net)
+
+        if best_target is not None:
+            return QPointF(*best_target.point), best_target
+        return self.snap(p), None
 
     # -- painting
     def drawBackground(self, p: QPainter, rect: QRectF):
@@ -270,6 +404,7 @@ class SchematicView(QGraphicsView):
             return
         if ev.button() in (Qt.LeftButton, Qt.MiddleButton):
             self._pan_from = ev.position()
+            self.mouse_left.emit()
             self.viewport().setCursor(Qt.ClosedHandCursor)
 
     def _auto_scroll(self):
@@ -321,6 +456,10 @@ class SchematicView(QGraphicsView):
     def mouseDoubleClickEvent(self, ev):
         if self.tool:
             self.tool.double_click(self, ev)
+
+    def leaveEvent(self, ev):
+        self.mouse_left.emit()
+        super().leaveEvent(ev)
 
     def keyPressEvent(self, ev):
         if self.tool and self.tool.key(self, ev):

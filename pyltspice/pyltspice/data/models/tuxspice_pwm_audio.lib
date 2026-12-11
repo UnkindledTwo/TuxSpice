@@ -1,0 +1,236 @@
+* TuxSpice PWM controller, audio amplifier, and voltage reference macro-models (ngspice-native).
+* Smooth, fast-converging behavioural models:
+*   - Current-mode PWM controllers: UC3842, UC3843, UC3844, UC3845  (COMP VFB ISENSE RTCT GND OUT VCC VREF)
+*   - Voltage-mode PWM controller:  TL494                           (IN1P IN1N FB DTC CT RT GND C1 E1 E2 C2 VCC OC VREF)
+*   - Low-voltage audio power amp:  LM386                           (GAIN1 INN INP GND OUT VS BYP GAIN8)
+*   - High-power audio op-amp:      TDA2030                         (IN+ IN- V- OUT V+)
+*   - Programmable shunt reference: TL431                           (REF ANODE CATHODE)
+* Self-contained with distinct internal helper names (TUX_PA_*).
+
+.model TUX_PA_DCLAMP D(Is=1e-14 N=0.1)
+.model TUX_PA_DREV   D(Is=1e-12 N=1.1 Rs=0.5)
+
+* ============================================================================
+* 1. UC3842 / UC3843 / UC3844 / UC3845 Current-Mode PWM Controllers
+* Pins (DIP-8): COMP VFB ISENSE RTCT GND OUT VCC VREF
+* ============================================================================
+.subckt TUX_PA_UC384X comp vfb isense rtct gnd out vcc vref params: Vuv_on=16.0 Vuv_off=10.0 half_duty=0
+* Input bias / bleed paths
+Rvfb    vfb    gnd 10Meg
+Risense isense gnd 100k
+Rrtct   rtct   gnd 10Meg
+Rcomp   comp   gnd 10Meg
+* Hysteretic UVLO latch (uvlo in [0, 1])
+Buv_d uv_d 0 V=0.5*(1+tanh((V(vcc,gnd)-({Vuv_on}-({Vuv_on}-{Vuv_off})*V(uvlo)))/0.15))
+Ruv   uv_d uvlo 1k
+Cuv   uvlo 0    100p
+* Quiescent current (startup ~0.5mA, operating ~11mA)
+Biq vcc gnd I=0.5m*0.5*(1+tanh((V(vcc,gnd)-2.0)/0.5))+10.5m*V(uvlo)
+* Precision 5.0 V VREF regulator (active when UVLO is OK, ~50 mA limit)
+Bvref_tgt vref_t 0 V=5.0*V(uvlo)*0.5*(1+tanh((V(vcc,gnd)-6.0)/0.3))
+Bvref_req vref_r 0 V=0.06*tanh((V(vref_t)-V(vref,gnd))/(0.5*0.06))
+Bvref_src vcc vref I=0.5*(V(vref_r)+sqrt(V(vref_r)**2+1e-10))
+Rvref_pd  vref gnd 10k
+Cvref_i   vref gnd 10p
+* Error amplifier (VFB vs 2.5V = VREF/2 -> COMP, clamped 0.3V..6.0V above GND)
+Bea gnd comp I=V(uvlo)*2.0m*tanh((0.5*V(vref,gnd)-V(vfb,gnd))/0.004)
+Bchi chi 0 V=V(gnd)+min(6.0,max(0.5,V(vcc,gnd)-1.0))
+Bclo clo 0 V=V(gnd)+0.3
+Dchi comp chi TUX_PA_DCLAMP
+Dclo clo comp TUX_PA_DCLAMP
+Cea  comp gnd 50p
+* Current-sense threshold: min(1.0V, max(0, (V(comp,gnd) - 1.4V) / 3))
+Bith0 ith0 0 V=0.5*(((V(comp,gnd)-1.4)/3.0)+sqrt(((V(comp,gnd)-1.4)/3.0)**2+1e-4))
+Bvith vith 0 V=0.5*(1.0+V(ith0)-sqrt((1.0-V(ith0))**2+1e-4))
+* Current-sense comparator (1 when V(isense,gnd) > V(vith))
+Bcmpi cmp_i 0 V=0.5*(1+tanh((V(isense,gnd)-V(vith))/0.01))
+* RT/CT sawtooth oscillator (thresholds 1.1V .. 2.8V, 8.3mA discharge sink)
+Bclk_d clk_d 0 V=V(uvlo)*0.5*(1+tanh((V(rtct,gnd)-(2.8-1.7*V(clk)))/0.02))
+Rclk   clk_d clk 1k
+Cclk   clk   0   30p
+Bvrtct vrt_p 0 V=0.5*(V(rtct,gnd)+sqrt(V(rtct,gnd)**2+1e-4))
+Bdis   rtct gnd I=V(uvlo)*V(clk)*8.3m*tanh(V(vrt_p)/0.15)
+* PWM SR latch (SET by clk when cmp_i=0, RESET by cmp_i; reset overrides set)
+Bseff seff 0 V=V(clk)*(1-V(cmp_i))
+Breff reff 0 V=V(cmp_i)+(1-V(uvlo))
+Bq    q_d  0 V=0.5*(1+tanh((0.38-(V(reff)+V(qb)))/0.05))
+Bqb   qb_d 0 V=0.5*(1+tanh((0.42-(V(seff)+V(q)))/0.05))
+Rq1   q_d  q  1k
+Cq1   q    0  15p
+Rqb   qb_d qb 1k
+Cqb   qb   0  15p
+* Divide-by-2 toggle flip-flop for 50% max duty cycle (UC3844/UC3845)
+Bmst  mst_d 0 V=0.5*(1+tanh((V(clk)*(1-V(tog))+(1-V(clk))*V(mst)-0.5)/0.05))
+Rmst  mst_d mst 1k
+Cmst  mst   0   20p
+Btog  tog_d 0 V=0.5*(1+tanh(((1-V(clk))*V(mst)+V(clk)*V(tog)-0.5)/0.05))
+Rtog  tog_d tog 1k
+Ctog  tog   0   20p
+* Totem-pole 1A gate driver output stage
+Ben   oen_d 0 V=V(uvlo)*(1-V(clk))*V(q)*({half_duty}*V(tog)+(1-{half_duty}))
+Ren   oen_d oen 1k
+Cen   oen   0   15p
+Bvoh  voh 0 V=0.5*((V(vcc,out)-1.4)+sqrt((V(vcc,out)-1.4)**2+0.01))
+Bvol  vol 0 V=0.5*((V(out,gnd)-0.2)+sqrt((V(out,gnd)-0.2)**2+0.01))
+Bosrc vcc out I=V(oen)*1.0*tanh(V(voh)/(8.0*1.0))
+Bosnk out gnd I=(1-V(oen))*1.0*tanh(V(vol)/(6.0*1.0))
+Rout_pd out gnd 100k
+.ends TUX_PA_UC384X
+
+.subckt UC3842 comp vfb isense rtct gnd out vcc vref
+X1 comp vfb isense rtct gnd out vcc vref TUX_PA_UC384X Vuv_on=16.0 Vuv_off=10.0 half_duty=0
+.ends UC3842
+
+.subckt UC3843 comp vfb isense rtct gnd out vcc vref
+X1 comp vfb isense rtct gnd out vcc vref TUX_PA_UC384X Vuv_on=8.4 Vuv_off=7.6 half_duty=0
+.ends UC3843
+
+.subckt UC3844 comp vfb isense rtct gnd out vcc vref
+X1 comp vfb isense rtct gnd out vcc vref TUX_PA_UC384X Vuv_on=16.0 Vuv_off=10.0 half_duty=1
+.ends UC3844
+
+.subckt UC3845 comp vfb isense rtct gnd out vcc vref
+X1 comp vfb isense rtct gnd out vcc vref TUX_PA_UC384X Vuv_on=8.4 Vuv_off=7.6 half_duty=1
+.ends UC3845
+
+* ============================================================================
+* 2. TL494 Voltage-Mode PWM Controller
+* Pins: IN1P IN1N FB DTC CT RT GND C1 E1 E2 C2 VCC OC VREF
+* ============================================================================
+.subckt TL494 in1p in1n fb dtc ct rt gnd c1 e1 e2 c2 vcc oc vref
+* Input bias / pull-downs
+Rin1p in1p gnd 10Meg
+Rin1n in1n gnd 10Meg
+Rdtc  dtc  gnd 100k
+Roc   oc   gnd 100k
+Rfb   fb   gnd 50k
+Rct   ct   gnd 10Meg
+* Supply UVLO (~6.5V) and quiescent current (~8mA)
+Buvlo uvlo 0 V=0.5*(1+tanh((V(vcc,gnd)-6.5)/0.3))
+Biq   vcc gnd I=8m*V(uvlo)+0.2m*0.5*(1+tanh((V(vcc,gnd)-2.0)/0.5))
+* Precision 5.0V VREF regulator (~20mA limit)
+Bvref_t vref_t 0 V=5.0*V(uvlo)
+Bvref_r vref_r 0 V=0.025*tanh((V(vref_t)-V(vref,gnd))/(0.5*0.025))
+Bvref   vcc vref I=0.5*(V(vref_r)+sqrt(V(vref_r)**2+1e-10))
+Rvref_pd vref gnd 10k
+Cvref_i  vref gnd 10p
+* Sawtooth oscillator: RT held at 3.3V, charging current = I(RT) -> f_osc ~ 1.1 / (RT * CT)
+Brt_v rt_s gnd V=3.3*V(uvlo)
+Vrt_i rt_s rt 0
+Bclk_d clk_d 0 V=V(uvlo)*0.5*(1+tanh((V(ct,gnd)-(3.1-3.0*V(clk)))/0.02))
+Rclk   clk_d clk 1k
+Cclk   clk   0   25p
+Bichg  ichg 0 V=0.5*(I(Vrt_i)+sqrt(I(Vrt_i)**2+1e-12))
+Bct_c  gnd ct I=V(uvlo)*(1-V(clk))*V(ichg)
+Bvct_p vctp 0 V=0.5*(V(ct,gnd)+sqrt(V(ct,gnd)**2+1e-4))
+Bct_d  ct gnd I=V(uvlo)*V(clk)*25m*tanh(V(vctp)/0.08)
+* Error amplifier 1 (diode-OR positive-going into FB, clamped ~4.5V)
+Bea_i ea_i 0 V=V(uvlo)*2.0m*0.5*(1+tanh((V(in1p)-V(in1n))/0.003))*0.5*(1+tanh((4.5-V(fb,gnd))/0.1))
+Bea   gnd fb I=V(ea_i)
+Cfb   fb gnd 20p
+* Dead-time & PWM comparator: V_ctrl = max(V(fb,gnd), V(dtc,gnd) + 0.12)
+Bvdt   vdt   0 V=V(dtc,gnd)+0.12
+Bvctrl vctrl 0 V=0.5*(V(fb,gnd)+V(vdt)+sqrt((V(fb,gnd)-V(vdt))**2+1e-4))
+Bpwm   pwm   0 V=(1-V(clk))*0.5*(1+tanh((V(ct,gnd)-V(vctrl))/0.015))
+* Toggle flip-flop for push-pull mode (OC HIGH -> push-pull; OC LOW -> parallel)
+Boc   oc_pp 0 V=0.5*(1+tanh((V(oc,gnd)-2.0)/0.2))
+Bmst  mst_d 0 V=0.5*(1+tanh((V(clk)*(1-V(tog))+(1-V(clk))*V(mst)-0.5)/0.05))
+Rmst  mst_d mst 1k
+Cmst  mst   0   20p
+Btog  tog_d 0 V=0.5*(1+tanh(((1-V(clk))*V(mst)+V(clk)*V(tog)-0.5)/0.05))
+Rtog  tog_d tog 1k
+Ctog  tog   0   20p
+Bdrv1_d drv1_d 0 V=V(uvlo)*V(pwm)*(1-V(oc_pp)+V(oc_pp)*V(tog))
+Rdrv1   drv1_d drv1 1k
+Cdrv1   drv1   0    20p
+Bdrv2_d drv2_d 0 V=V(uvlo)*V(pwm)*(1-V(oc_pp)+V(oc_pp)*(1-V(tog)))
+Rdrv2   drv2_d drv2 1k
+Cdrv2   drv2   0    20p
+* Uncommitted NPN output transistors Q1 (C1, E1) and Q2 (C2, E2) (~250 mA, Vcesat ~0.9V)
+Bvce1 vce1 0 V=0.5*((V(c1,e1)-0.85)+sqrt((V(c1,e1)-0.85)**2+0.005))
+Bq1   c1 e1 I=V(drv1)*0.30*tanh(V(vce1)/(2.0*0.30))
+Rq1   c1 e1 10Meg
+Bvce2 vce2 0 V=0.5*((V(c2,e2)-0.85)+sqrt((V(c2,e2)-0.85)**2+0.005))
+Bq2   c2 e2 I=V(drv2)*0.30*tanh(V(vce2)/(2.0*0.30))
+Rq2   c2 e2 10Meg
+.ends TL494
+
+* ============================================================================
+* 3. LM386 Low-Voltage Audio Power Amplifier
+* Pins (DIP-8): GAIN1 INN INP GND OUT VS BYP GAIN8
+* Default gain = 20 (GAIN1/GAIN8 open); gain = 200 (GAIN1/GAIN8 AC-bypassed).
+* Biased internally at V(OUT) = V(BYP) = VS / 2.
+* ============================================================================
+.subckt LM386 gain1 inn inp gnd out vs byp gain8
+* Internal 50k input ground-referenced bias resistors
+Rinp inp gnd 50k
+Rinn inn gnd 50k
+* Mid-supply reference & BYP pin (VS / 2, 15k divider -> buffered internal mid node)
+Rbyp1 vs  byp 15k
+Rbyp2 byp gnd 15k
+Bmid  mid 0   V=V(byp)
+* Quiescent current (~4 mA)
+Biq vs gnd I=4.0m*0.5*(1+tanh((V(vs,gnd)-2.5)/0.5))
+* Internal feedback resistor network:
+*   Open (GAIN1/GAIN8 open):     Av = 1 + 30k / (1.428k + 150.75) = 20.0
+*   Bypassed (cap GAIN1-GAIN8):  Av = 1 + 30k / 150.75            = 200.0
+Rf_int  out   gain1 30k
+Rg1_int gain1 gain8 1.428k
+Rg2_int gain8 mid   150.75
+* Internal gain stage: forces V(gain1) -> V(mid) + (V(inp) - V(inn))
+* Single-pole response: Aol = 50k, GBW ~ 6 MHz (closed-loop BW ~ 300 kHz at G=20)
+Rgm n1 mid 1Meg
+Cgm n1 mid 1.33n
+Bgm mid n1 I=50m*tanh((V(mid)+(V(inp)-V(inn))-V(gain1))/0.02)
+* Rail clamping (swing GND+0.8V .. VS-1.2V)
+Bhi hi 0 V=V(vs)-1.2
+Blo lo 0 V=V(gnd)+0.8
+Dhi n1 hi TUX_PA_DCLAMP
+Dlo lo n1 TUX_PA_DCLAMP
+* Push-pull audio power output stage (~0.8 A current limit, ~0.5 Ohm Rout)
+Bsrc vs out I=0.5*(0.8*tanh((V(n1)-V(out))/(0.5*0.8))+sqrt((0.8*tanh((V(n1)-V(out))/(0.5*0.8)))**2+1e-10))
+Bsnk out gnd I=0.5*(sqrt((0.8*tanh((V(n1)-V(out))/(0.5*0.8)))**2+1e-10)-0.8*tanh((V(n1)-V(out))/(0.5*0.8)))
+.ends LM386
+
+* ============================================================================
+* 4. TDA2030 14 W Hi-Fi Audio Power Amplifier
+* Pins (TO-220-5): IN+ IN- V- OUT V+
+* High-current power op-amp, +/-6V to +/-18V supply, ~3.5 A output limit.
+* ============================================================================
+.subckt TDA2030 inp inn vn out vp
+Vos ip inp 2m
+Iip ip vn 200n
+Iin inn vn 200n
+Rin ip inn 5Meg
+Iq vp vn 40m
+Bmid mid 0 V=(V(vp)+V(vn))/2
+Rg n1 mid 1Meg
+Cg n1 mid 795p
+* Aol = 10k, GBW = 2 MHz, SR = 8 V/us
+Bgm mid n1 I=6.36m*tanh((V(ip)-V(inn))*1.57)
+Bhi hi 0 V=V(vp)-2.0
+Blo lo 0 V=V(vn)+2.0
+Dhi n1 hi TUX_PA_DCLAMP
+Dlo lo n1 TUX_PA_DCLAMP
+Bsrc vp out I=0.5*(3.5*tanh((V(n1)-V(out))/(0.15*3.5))+sqrt((3.5*tanh((V(n1)-V(out))/(0.15*3.5)))**2+1e-10))
+Bsnk out vn I=0.5*(sqrt((3.5*tanh((V(n1)-V(out))/(0.15*3.5)))**2+1e-10)-3.5*tanh((V(n1)-V(out))/(0.15*3.5)))
+.ends TDA2030
+
+* ============================================================================
+* 5. TL431 Programmable Precision Shunt Reference
+* Pins: REF ANODE CATHODE
+* Regulates V(REF, ANODE) = 2.495 V, shunting up to 100 mA from CATHODE to ANODE.
+* ============================================================================
+.subckt TL431 ref anode cathode
+Rref  ref anode 10Meg
+Biref ref anode I=2u*0.5*(1+tanh((V(ref,anode)-0.5)/0.2))
+* Error detector around Vref = 2.495V (narrow 1mV transition -> ~0.05 Ohm Zka)
+Bctrl ctrl_i 0 V=0.5*(1+tanh((V(ref,anode)-2.4963)/0.001))
+Rctrl ctrl_i ctrl 1k
+Cctrl ctrl   0    100p
+* Saturation floor: cathode cannot pull below ~1.6V above anode
+Bvka  vka_ok 0 V=0.5*((V(cathode,anode)-1.6)+sqrt((V(cathode,anode)-1.6)**2+0.01))
+Bshunt cathode anode I=0.12*V(ctrl)*tanh(V(vka_ok)/0.3)+0.2u*tanh(V(cathode,anode)/0.5)
+Drev  anode cathode TUX_PA_DREV
+Rka   cathode anode 10Meg
+.ends TL431

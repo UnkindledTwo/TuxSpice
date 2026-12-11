@@ -1,0 +1,58 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -80 -160 80 160
+WINDOW 0 0 -176 Center 2
+WINDOW 3 0 176 Center 2
+SYMATTR Value 74LS47
+SYMATTR Prefix X
+SYMATTR SpiceModel 74LS47
+SYMATTR ModelFile tuxspice_robotistan_logic.lib
+SYMATTR Description Low-power Schottky TTL BCD to 7-segment decoder/driver with active-low open-collector outputs (5 V). TuxSpice behavioural model.
+PIN -80 -128 LEFT 8
+PINATTR PinName A
+PINATTR SpiceOrder 1
+PIN -80 -96 LEFT 8
+PINATTR PinName B
+PINATTR SpiceOrder 2
+PIN -80 -64 LEFT 8
+PINATTR PinName C
+PINATTR SpiceOrder 3
+PIN -80 -32 LEFT 8
+PINATTR PinName D
+PINATTR SpiceOrder 4
+PIN -80 16 LEFT 8
+PINATTR PinName LT_B
+PINATTR SpiceOrder 5
+PIN -80 48 LEFT 8
+PINATTR PinName RBI_B
+PINATTR SpiceOrder 6
+PIN -80 80 LEFT 8
+PINATTR PinName BI_B
+PINATTR SpiceOrder 7
+PIN 80 -96 RIGHT 8
+PINATTR PinName SA
+PINATTR SpiceOrder 8
+PIN 80 -64 RIGHT 8
+PINATTR PinName SB
+PINATTR SpiceOrder 9
+PIN 80 -32 RIGHT 8
+PINATTR PinName SC
+PINATTR SpiceOrder 10
+PIN 80 0 RIGHT 8
+PINATTR PinName SD
+PINATTR SpiceOrder 11
+PIN 80 32 RIGHT 8
+PINATTR PinName SE
+PINATTR SpiceOrder 12
+PIN 80 64 RIGHT 8
+PINATTR PinName SF
+PINATTR SpiceOrder 13
+PIN 80 96 RIGHT 8
+PINATTR PinName SG
+PINATTR SpiceOrder 14
+PIN 80 -128 RIGHT 8
+PINATTR PinName VCC
+PINATTR SpiceOrder 15
+PIN 80 128 RIGHT 8
+PINATTR PinName GND
+PINATTR SpiceOrder 16

@@ -1,0 +1,115 @@
+* TuxSpice connector behavioural models (LTspice & ngspice compatible).
+* KiCad-style 9V DC barrel jacks and 6.3mm (1/4") audio jacks with user-defined
+* voltage and current outputs (working in .op, .dc, .ac, and .tran):
+*   - Barrel_Jack              (TIP SLEEVE)          [V=9 IMAX=1 I=0 Rser=50m PLUGGED=1]
+*   - Barrel_Jack_Switch       (TIP SLEEVE SW)       [V=9 IMAX=1 I=0 Rser=50m PLUGGED=1]
+*   - DC_Jack_9V_CenterNeg     (TIP SLEEVE SW)       [V=9 IMAX=1 I=0 Rser=50m PLUGGED=1]
+*   - DC_Jack_9V_CenterPos     (TIP SLEEVE SW)       [V=9 IMAX=1 I=0 Rser=50m PLUGGED=1]
+*   - AudioJack2_6.3mm         (T S)                 [VAMP=0.1 FREQ=1k ROUT=10k IMAX=10m PLUGGED=1]
+*   - AudioJack2_6.3mm_Switch  (T TN S)              [VAMP=0.1 FREQ=1k ROUT=10k IMAX=10m PLUGGED=1]
+*   - AudioJack3_6.3mm         (T R S)               [VAMP=0.1 VAMP_R=0.1 FREQ=1k FREQ_R=1k ...]
+*   - AudioJack3_6.3mm_Switch  (T TN R RN S)         [VAMP=0.1 VAMP_R=0.1 FREQ=1k FREQ_R=1k ...]
+*
+* Conventions:
+*   PLUGGED=1 (default): plug inserted -> normalled shunt switches are OPEN (Roff=100G);
+*                        DC barrel jacks drive V (current-limited to IMAX) and optional I;
+*                        audio jacks drive VAMP/FREQ/VDC (with ROUT, IMAX) and optional IAMP/IDC.
+*   PLUGGED=0:           plug removed  -> normalled shunt switches are CLOSED (Ron=10m);
+*                        all internal sources are Hi-Z (100G) for battery failover / passive use.
+
+* ---- Shared helper: current-limited DC power supply with optional current injection ----
+* Drives +V across (pos, neg) with output resistance Rser and smooth current limit IMAX.
+* Uses an internal Vref source (so source stepping ramps cleanly) and algebraic
+* soft-saturation x/sqrt(1+x^2) (strictly positive Jacobian everywhere, exact Rser at x=0).
+* Optional DC current I (default 0) flows out of pos into the load.
+* When PLUGGED<=0.5 (or V=0 and I=0), pure Hi-Z (Roff).
+.subckt TUX_DC_SUPPLY pos neg params: V=9 IMAX=1 I=0 Rser=50m PLUGGED=1 Roff=100G
+.param en=if(PLUGGED > 0.5, 1, 0)
+.param v_en=en * if(abs(V) > 1e-15, 1, 0)
+Vref  n_ref 0 {V}
+Rref  n_ref 0 1Meg
+Bsrc  pos neg I={v_en * IMAX}*((V(pos,neg)-V(n_ref))/({Rser}*{IMAX}))/sqrt(1+((V(pos,neg)-V(n_ref))/({Rser}*{IMAX}))**2)
+Iinj  neg pos {en * I}
+Rleak pos neg {Roff}
+.ends TUX_DC_SUPPLY
+
+* ---- Shared helper: per-channel audio voltage & current source ----
+* Drives sig wrt gnd with Thevenin voltage (VDC + VAMP*sin(2*pi*FREQ*t + PHASE)),
+* output impedance ROUT, and smooth current limit IMAX, plus optional current
+* injection (IDC + IAMP*sin(2*pi*FREQ*t + PHASE)) out of sig.
+* When PLUGGED<=0.5 or all of VAMP/VDC/IAMP/IDC are 0, pure Hi-Z (Roff).
+.subckt TUX_AUDIO_SRC sig gnd params: VAMP=0.1 FREQ=1k VDC=0 PHASE=0 IAMP=0 IDC=0 ROUT=10k IMAX=10m PLUGGED=1 Roff=100G
+.param en=if(PLUGGED > 0.5, 1, 0)
+.param v_en=en * if((abs(VAMP) + abs(VDC)) > 1e-15, 1, 0)
+.param i_en=en * if((abs(IAMP) + abs(IDC)) > 1e-15, 1, 0)
+Vgen     n_gen 0 SIN({VDC} {VAMP} {FREQ} 0 0 {PHASE}) AC {VAMP} {PHASE}
+Rgen_tie n_gen 0 1Meg
+Bdrv     sig gnd I={v_en * IMAX}*((V(sig,gnd)-V(n_gen))/({ROUT}*{IMAX}))/sqrt(1+((V(sig,gnd)-V(n_gen))/({ROUT}*{IMAX}))**2)
+Igen     gnd sig SIN({i_en * IDC} {i_en * IAMP} {FREQ} 0 0 {PHASE}) AC {i_en * IAMP} {PHASE}
+Rleak    sig gnd {Roff}
+.ends TUX_AUDIO_SRC
+
+* ---- 2-pin unswitched DC barrel jack (center-positive: TIP=+, SLEEVE=-) ----
+* Pins: TIP SLEEVE
+.subckt Barrel_Jack TIP SLEEVE params: V=9 IMAX=1 I=0 Rser=50m PLUGGED=1 Roff=100G
+Xsup TIP SLEEVE TUX_DC_SUPPLY V={V} IMAX={IMAX} I={I} Rser={Rser} PLUGGED={PLUGGED} Roff={Roff}
+.ends Barrel_Jack
+
+* ---- 3-pin switched DC barrel jack (center-positive: TIP=+, SLEEVE=-, SW=shunt) ----
+* Pins: TIP SLEEVE SW
+* PLUGGED=1 opens SLEEVE-SW (100G) and drives V/IMAX; PLUGGED=0 closes SLEEVE-SW (10m) and is Hi-Z.
+.subckt Barrel_Jack_Switch TIP SLEEVE SW params: V=9 IMAX=1 I=0 Rser=50m PLUGGED=1 Ron=10m Roff=100G
+Xsup TIP SLEEVE TUX_DC_SUPPLY V={V} IMAX={IMAX} I={I} Rser={Rser} PLUGGED={PLUGGED} Roff={Roff}
+Rsw  SLEEVE SW  {if(PLUGGED > 0.5, Roff, Ron)}
+.ends Barrel_Jack_Switch
+
+* ---- Powered 9V DC center-negative switched barrel jack (Boss / guitar-pedal style) ----
+* Pins: TIP (-) SLEEVE (+V) SW (shunt/battery+ disconnect)
+* PLUGGED=1: drives +V across SLEEVE(+) and TIP(-) with Rser=50m & current limit IMAX, opens SLEEVE-SW.
+* PLUGGED=0: internal source is Hi-Z (Roff), closes SLEEVE-SW (10m) so battery on SW takes over.
+.subckt DC_Jack_9V_CenterNeg TIP SLEEVE SW params: V=9 IMAX=1 I=0 Rser=50m PLUGGED=1 Ron=10m Roff=100G
+Xsup SLEEVE TIP TUX_DC_SUPPLY V={V} IMAX={IMAX} I={I} Rser={Rser} PLUGGED={PLUGGED} Roff={Roff}
+Rsw  SLEEVE SW  {if(PLUGGED > 0.5, Roff, Ron)}
+.ends DC_Jack_9V_CenterNeg
+
+* ---- Powered 9V DC center-positive switched barrel jack ----
+* Pins: TIP (+V) SLEEVE (-/GND) SW (shunt/battery- disconnect)
+* PLUGGED=1: drives +V across TIP(+) and SLEEVE(-) with Rser=50m & current limit IMAX, opens SLEEVE-SW.
+* PLUGGED=0: internal source is Hi-Z (Roff), closes SLEEVE-SW (10m) so battery on SW takes over.
+.subckt DC_Jack_9V_CenterPos TIP SLEEVE SW params: V=9 IMAX=1 I=0 Rser=50m PLUGGED=1 Ron=10m Roff=100G
+Xsup TIP SLEEVE TUX_DC_SUPPLY V={V} IMAX={IMAX} I={I} Rser={Rser} PLUGGED={PLUGGED} Roff={Roff}
+Rsw  SLEEVE SW  {if(PLUGGED > 0.5, Roff, Ron)}
+.ends DC_Jack_9V_CenterPos
+
+* ---- 6.3mm (1/4") TS mono audio jack (unswitched) ----
+* Pins: T (Tip) S (Sleeve)
+.subckt AudioJack2_6.3mm T S params: VAMP=0.1 FREQ=1k VDC=0 PHASE=0 IAMP=0 IDC=0 ROUT=10k IMAX=10m PLUGGED=1 Roff=100G
+Xch T S TUX_AUDIO_SRC VAMP={VAMP} FREQ={FREQ} VDC={VDC} PHASE={PHASE} IAMP={IAMP} IDC={IDC} ROUT={ROUT} IMAX={IMAX} PLUGGED={PLUGGED} Roff={Roff}
+.ends AudioJack2_6.3mm
+
+* ---- 6.3mm (1/4") TS mono audio jack (switched tip) ----
+* Pins: T (Tip) TN (Tip normalled switch) S (Sleeve)
+* PLUGGED=1 opens T-TN (100G) and drives audio signal; PLUGGED=0 closes T-TN (10m) and is Hi-Z.
+.subckt AudioJack2_6.3mm_Switch T TN S params: VAMP=0.1 FREQ=1k VDC=0 PHASE=0 IAMP=0 IDC=0 ROUT=10k IMAX=10m PLUGGED=1 Ron=10m Roff=100G
+Xch   T S  TUX_AUDIO_SRC VAMP={VAMP} FREQ={FREQ} VDC={VDC} PHASE={PHASE} IAMP={IAMP} IDC={IDC} ROUT={ROUT} IMAX={IMAX} PLUGGED={PLUGGED} Roff={Roff}
+Rsw_t T TN {if(PLUGGED > 0.5, Roff, Ron)}
+.ends AudioJack2_6.3mm_Switch
+
+* ---- 6.3mm (1/4") TRS stereo audio jack (unswitched) ----
+* Pins: T (Tip / Left) R (Ring / Right) S (Sleeve / GND)
+.subckt AudioJack3_6.3mm T R S params: VAMP=0.1 FREQ=1k VDC=0 PHASE=0 IAMP=0 IDC=0 ROUT=10k IMAX=10m
++ VAMP_R=0.1 FREQ_R=1k VDC_R=0 PHASE_R=0 IAMP_R=0 IDC_R=0 ROUT_R=10k IMAX_R=10m PLUGGED=1 Roff=100G
+Xch_l T S TUX_AUDIO_SRC VAMP={VAMP} FREQ={FREQ} VDC={VDC} PHASE={PHASE} IAMP={IAMP} IDC={IDC} ROUT={ROUT} IMAX={IMAX} PLUGGED={PLUGGED} Roff={Roff}
+Xch_r R S TUX_AUDIO_SRC VAMP={VAMP_R} FREQ={FREQ_R} VDC={VDC_R} PHASE={PHASE_R} IAMP={IAMP_R} IDC={IDC_R} ROUT={ROUT_R} IMAX={IMAX_R} PLUGGED={PLUGGED} Roff={Roff}
+.ends AudioJack3_6.3mm
+
+* ---- 6.3mm (1/4") TRS stereo audio jack (switched tip & ring) ----
+* Pins: T (Tip) TN (Tip normalled) R (Ring) RN (Ring normalled) S (Sleeve)
+* PLUGGED=1 opens T-TN and R-RN (100G) and drives stereo signals; PLUGGED=0 closes both (10m) and is Hi-Z.
+.subckt AudioJack3_6.3mm_Switch T TN R RN S params: VAMP=0.1 FREQ=1k VDC=0 PHASE=0 IAMP=0 IDC=0 ROUT=10k IMAX=10m
++ VAMP_R=0.1 FREQ_R=1k VDC_R=0 PHASE_R=0 IAMP_R=0 IDC_R=0 ROUT_R=10k IMAX_R=10m PLUGGED=1 Ron=10m Roff=100G
+Xch_l T S  TUX_AUDIO_SRC VAMP={VAMP} FREQ={FREQ} VDC={VDC} PHASE={PHASE} IAMP={IAMP} IDC={IDC} ROUT={ROUT} IMAX={IMAX} PLUGGED={PLUGGED} Roff={Roff}
+Xch_r R S  TUX_AUDIO_SRC VAMP={VAMP_R} FREQ={FREQ_R} VDC={VDC_R} PHASE={PHASE_R} IAMP={IAMP_R} IDC={IDC_R} ROUT={ROUT_R} IMAX={IMAX_R} PLUGGED={PLUGGED} Roff={Roff}
+Rsw_t T TN {if(PLUGGED > 0.5, Roff, Ron)}
+Rsw_r R RN {if(PLUGGED > 0.5, Roff, Ron)}
+.ends AudioJack3_6.3mm_Switch

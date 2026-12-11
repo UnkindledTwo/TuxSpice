@@ -1,0 +1,52 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -112 -128 112 128
+WINDOW 0 0 -144 Center 2
+WINDOW 3 0 0 Center 2
+SYMATTR Value TL494
+SYMATTR Prefix X
+SYMATTR SpiceModel TL494
+SYMATTR ModelFile tuxspice_pwm_audio.lib
+SYMATTR Description Voltage-mode PWM controller (5V VREF, sawtooth osc, error amp, DTC, push-pull/parallel outputs). TuxSpice model.
+PIN -112 -80 LEFT 8
+PINATTR PinName IN1P
+PINATTR SpiceOrder 1
+PIN -112 -48 LEFT 8
+PINATTR PinName IN1N
+PINATTR SpiceOrder 2
+PIN -112 -16 LEFT 8
+PINATTR PinName FB
+PINATTR SpiceOrder 3
+PIN -112 16 LEFT 8
+PINATTR PinName DTC
+PINATTR SpiceOrder 4
+PIN -112 48 LEFT 8
+PINATTR PinName CT
+PINATTR SpiceOrder 5
+PIN -112 80 LEFT 8
+PINATTR PinName RT
+PINATTR SpiceOrder 6
+PIN -32 128 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 7
+PIN 112 -64 RIGHT 8
+PINATTR PinName C1
+PINATTR SpiceOrder 8
+PIN 112 -32 RIGHT 8
+PINATTR PinName E1
+PINATTR SpiceOrder 9
+PIN 112 64 RIGHT 8
+PINATTR PinName E2
+PINATTR SpiceOrder 10
+PIN 112 32 RIGHT 8
+PINATTR PinName C2
+PINATTR SpiceOrder 11
+PIN -32 -128 TOP 8
+PINATTR PinName VCC
+PINATTR SpiceOrder 12
+PIN 32 128 BOTTOM 8
+PINATTR PinName OC
+PINATTR SpiceOrder 13
+PIN 32 -128 TOP 8
+PINATTR PinName VREF
+PINATTR SpiceOrder 14

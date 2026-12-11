@@ -1,0 +1,46 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -96 -96 96 96
+WINDOW 0 0 -112 Center 2
+WINDOW 3 0 112 Center 2
+SYMATTR Value CM8870
+SYMATTR Prefix X
+SYMATTR SpiceModel CM8870
+SYMATTR ModelFile tuxspice_robotistan_interface.lib
+SYMATTR Description DTMF receiver behavioural model (input op-amp, VREF=VDD/2, STQ, 3-state Q1..Q4). TuxSpice model.
+PIN -96 -64 LEFT 8
+PINATTR PinName INP
+PINATTR SpiceOrder 1
+PIN -96 -32 LEFT 8
+PINATTR PinName INN
+PINATTR SpiceOrder 2
+PIN -96 0 LEFT 8
+PINATTR PinName GS
+PINATTR SpiceOrder 3
+PIN -96 32 LEFT 8
+PINATTR PinName VREF
+PINATTR SpiceOrder 4
+PIN 96 -64 RIGHT 8
+PINATTR PinName STQ
+PINATTR SpiceOrder 5
+PIN 96 -32 RIGHT 8
+PINATTR PinName Q1
+PINATTR SpiceOrder 6
+PIN 96 0 RIGHT 8
+PINATTR PinName Q2
+PINATTR SpiceOrder 7
+PIN 96 32 RIGHT 8
+PINATTR PinName Q3
+PINATTR SpiceOrder 8
+PIN 96 64 RIGHT 8
+PINATTR PinName Q4
+PINATTR SpiceOrder 9
+PIN -96 64 LEFT 8
+PINATTR PinName TOE
+PINATTR SpiceOrder 10
+PIN 0 -96 TOP 8
+PINATTR PinName VDD
+PINATTR SpiceOrder 11
+PIN 0 96 BOTTOM 8
+PINATTR PinName VSS
+PINATTR SpiceOrder 12

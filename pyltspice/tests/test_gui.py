@@ -969,7 +969,9 @@ def test_stats_box_cheat_sheet_and_port_shapes(qapp):
     box = v._stats_dialog
     assert box.isVisible() and "V(s)" in box.windowTitle()
     texts = [w.text() for w in box.findChildren(QLabel)]
-    assert texts == ["Interval Start:", "0s", "Interval End:", "1ms", "Average:", "1V", "RMS:", "1.7321V"]
+    pairs = dict(zip(texts[::2], texts[1::2]))
+    assert pairs["Interval Start:"] == "0s" and pairs["Interval End:"] == "1ms"
+    assert pairs["Average:"] == "1V" and pairs["RMS:"] == "1.7321V"
     box.close()
     win.show_shortcuts()
     sheet = win._cheat_sheet
@@ -985,3 +987,509 @@ def test_stats_box_cheat_sheet_and_port_shapes(qapp):
                         poly.contains(QPointF(b.right() - 0.5, b.top() + 0.5)))
     # a tip leaves that corner of the bounding box empty: In's points at the pin, Out's away
     assert shapes == {"In": (False, True), "Out": (True, False), "BiDir": (False, False)}
+
+
+
+def test_welcome_overlay_coords_and_shortcut_tooltips(qapp):
+    """Empty MDI shows the welcome overlay; opening a schematic hides it and enables the
+    coordinate/zoom readout; toolbar action tooltips advertise their keyboard shortcut."""
+    from pyltspice.ui.main_window import MainWindow, PlotWindow
+    win = MainWindow()
+    win.resize(1000, 800)
+    win.show()
+    qapp.processEvents()
+    assert win.welcome.isVisible()
+    assert not win.coord_label.isVisible()
+    assert "(R)" in win.actions["edit_resistor"].toolTip()
+    assert "(Alt+R)" in win.actions["sim_run"].toolTip()
+
+    win.new_schematic()
+    qapp.processEvents()
+    assert not win.welcome.isVisible()
+    assert win.coord_label.isVisible() and "%" in win.coord_label.text()
+
+    sw = win.schematic()
+    sw.view.zoom(1.5)
+    qapp.processEvents()
+    assert "X:" in win.coord_label.text() and "%" in win.coord_label.text()
+
+    pw = PlotWindow(win._new_viewer(_tran_plot(), "t.raw"), sw)
+    win._add_window(pw, "t.raw")
+    qapp.processEvents()
+    assert not win.coord_label.isVisible()
+
+    sw.doc.undo.setClean()
+    for sub in list(win.mdi.subWindowList()):
+        sub.close()
+    qapp.processEvents()
+    assert win.welcome.isVisible()
+    win.close()
+
+
+def test_sim_banner_clone_warning_and_error(qapp):
+    """SimBanner distinguishes behavioural clones, warnings, and encrypted-model errors,
+    and hides automatically on a clean run."""
+    from pyltspice.sim.runner import SimResult
+    from pyltspice.ui.main_window import MainWindow
+    win = MainWindow()
+    win.resize(1000, 800)
+    win.show()
+    win.new_schematic()
+    sw = win.schematic()
+    win.sim_owner = sw
+    win._sim_interactive = False
+
+    # behavioural clone notice
+    win._sim_done(SimResult(ok=True, warnings=["LT3045.sub: encrypted; using TuxSpice's behavioural clone"]))
+    assert win.sim_banner.isVisible()
+    assert win.sim_banner.badge.text() == "Behavioural clone"
+    assert "LT3045.sub" in win.sim_banner.msg.text()
+
+    # regular warning
+    win._sim_done(SimResult(ok=True, warnings=["Inductor L1 has no Rser specified"]))
+    assert win.sim_banner.isVisible()
+    assert win.sim_banner.badge.text() == "Warnings"
+    assert "L1" in win.sim_banner.msg.text()
+
+    # encrypted model failure (no clone)
+    win._sim_done(SimResult(ok=False, errors=["LT9999.sub: encrypted model is not supported"]))
+    assert win.sim_banner.isVisible()
+    assert win.sim_banner.badge.text() == "Simulation failed"
+    assert "Encrypted ADI model" in win.sim_banner.msg.text()
+
+    # clean run hides the banner
+    win._sim_done(SimResult(ok=True))
+    assert not win.sim_banner.isVisible()
+
+    sw.doc.undo.setClean()
+    win.close()
+
+
+@needs_lib
+def test_component_dialog_substring_search_and_root_filter(qapp):
+    """ComponentDialog falls back to substring search when no prefix matches, and the
+    Show dropdown filters symbols to the chosen library root."""
+    from pyltspice.model.library import SymbolLibrary
+    from pyltspice.ui.component_dialog import ComponentDialog
+    dlg = ComponentDialog(SymbolLibrary())
+    # substring fallback: 'oltage' matches 'voltage' even though it's not a prefix
+    dlg._search("oltage")
+    assert dlg.list.currentItem() is not None
+    assert "oltage" in dlg.list.currentItem().text().lower()
+    # root filter: selecting a specific root works without error and All restores everything
+    total_all = sum(len(v) for v in dlg.tree.values())
+    if dlg.show.count() > 1:
+        dlg.show.setCurrentIndex(1)
+        sub_count = sum(len(v) for v in dlg.tree.values())
+        assert 0 <= sub_count <= total_all
+        dlg.show.setCurrentIndex(0)
+        assert sum(len(v) for v in dlg.tree.values()) == total_all
+    _dispose(dlg)
+
+
+def test_empty_plot_pane_hint_and_add_traces_dialog(qapp):
+    """An empty plot pane shows a probing/Add-Traces hint until a trace is added, and
+    AddTracesDialog filters traces cleanly."""
+    from pyltspice.ui.waveform import AddTracesDialog, WaveformViewer
+    v = WaveformViewer(_tran_plot(), "t.raw")
+    assert "probe" in v.panes[0].labels.text().lower()
+    v.add_trace("V(a)")
+    assert "V(a)" in v.panes[0].labels.text() and "Avg/RMS" in v.panes[0].labels.text()
+
+    dlg = AddTracesDialog(["V(a)", "V(b)", "I(R1)"])
+    assert dlg.filter.isClearButtonEnabled()
+    dlg.filter.setText("i(r")
+    visible = [dlg.list.item(i).text() for i in range(dlg.list.count()) if not dlg.list.item(i).isHidden()]
+    assert visible == ["I(R1)"]
+    _dispose(dlg)
+    v.close()
+
+
+@needs_lib
+def test_net_label_magnetic_snap_and_attachment(qapp):
+    """LabelPlaceTool magnetically snaps onto nearby horizontal/vertical/angled wires and
+    component pins, attaches cleanly in connectivity(), stays in repeat mode until Esc/right-click,
+    and orients labels placed on vertical wire interiors away from the wire."""
+    from PySide6.QtCore import QPointF
+    from pyltspice.model.netlist import connectivity
+    from pyltspice.ui.main_window import MainWindow
+    from pyltspice.ui.tools import LabelPlaceTool
+
+    win = MainWindow()
+    win.resize(1000, 800)
+    win.show()
+    win.new_schematic()
+    sw = win.schematic()
+    view = sw.view
+    view.resetTransform()
+    view.centerOn(64, 64)
+    qapp.processEvents()
+
+    # Build a small circuit: resistor with a horizontal wire, a vertical wire, and an angled wire
+    r = asc.SymbolInst("res", 0, 0, "R0", {}, {"InstName": "R1", "Value": "1k"})
+    # res pins are at (16, 16) and (16, 96)
+    hw = asc.Wire(16, 16, 144, 16)       # horizontal wire from top pin
+    vw = asc.Wire(144, 16, 144, 144)     # vertical wire
+    aw = asc.Wire(16, 96, 80, 160)       # 45-degree angled wire from bottom pin
+    sw.doc.sch.items[:] = [r, hw, vw, aw]
+    sw.doc.scene.rebuild()
+
+    # Start LabelPlaceTool for "VIN"
+    tool = LabelPlaceTool(sw, lambda: [asc.Flag(0, 0, "VIN")], repeat=True, label="Label Net")
+    sw.set_tool(tool)
+    assert tool.cursor == Qt.CrossCursor
+
+    # Click 12 units below the horizontal wire (previously snapped to y=32, missing the wire!)
+    _click(view, 62, 28)
+    assert len(sw.doc.sch.flags) == 1
+    f1 = sw.doc.sch.flags[0]
+    assert (f1.x, f1.y) == (64, 16)
+    # Repeat mode stays active after placing one label
+    assert isinstance(sw.tool, LabelPlaceTool)
+
+    # Verify connectivity actually names the wire & resistor's top pin "VIN"
+    conn = connectivity(sw.doc.sch, sw.doc.lib)
+    assert conn.net_at(16, 16) == "VIN"
+    assert conn.net_at(144, 16) == "VIN"
+    assert conn.net_at(64, 16) == "VIN"
+
+    # Right-click exits cleanly back to IdleTool
+    _click(view, 0, 0, Qt.RightButton)
+    assert type(sw.tool).__name__ == "IdleTool"
+
+    # Vertical wire interior snap + label orientation away from the wire
+    tool2 = LabelPlaceTool(sw, lambda: [asc.Flag(0, 0, "VMID")], repeat=True, label="Label Net")
+    sw.set_tool(tool2)
+    _click(view, 154, 78)   # 10 units right of vertical wire at x=144
+    f2 = sw.doc.sch.flags[-1]
+    assert (f2.x, f2.y) == (144, 80)
+    f2_item = sw.doc.scene.item_of[id(f2)]
+    assert f2_item.free_dir == "right"
+
+    # Angled wire snap: clicking near midpoint (48, 128) lands collinearly on the angled wire
+    tool3 = LabelPlaceTool(sw, lambda: [asc.Flag(0, 0, "VBOT")], repeat=False, label="Label Net")
+    sw.set_tool(tool3)
+    _click(view, 52, 124)
+    f3 = sw.doc.sch.flags[-1]
+    conn = connectivity(sw.doc.sch, sw.doc.lib)
+    assert conn.net_at(16, 96) == "VBOT"
+    assert conn.net_at(f3.x, f3.y) == "VBOT"
+
+    # Component pin snap: clicking slightly off bottom pin (16, 96) snaps directly to pin
+    pt, target = view.snap_net(QPointF(10, 90))
+    assert target is not None and target.kind == "pin" and (int(pt.x()), int(pt.y())) == (16, 96)
+
+    # Far from any wire/pin falls back to normal grid snap with target=None
+    pt_far, target_far = view.snap_net(QPointF(310, 310))
+    assert target_far is None and (int(pt_far.x()), int(pt_far.y())) == (304, 304)
+
+    sw.doc.undo.setClean()
+    win.close()
+
+
+@needs_lib
+def test_flag_hit_testing_and_label_dialog_ergonomics(qapp):
+    """FlagItem hit-testing covers the anchor, gap, and full text box (ahead of the wire),
+    NetLabelDialog preserves text selection after set_names() and accepts on Return,
+    and place_label_at() attaches directly onto a nearby wire."""
+    from unittest import mock
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QDialog
+    from pyltspice.model.netlist import connectivity
+    from pyltspice.ui.dialogs import NetLabelDialog
+    from pyltspice.ui.main_window import MainWindow
+    from pyltspice.ui.render import text_bounds
+
+    # 1. NetLabelDialog selection & Return-to-accept
+    existing = asc.Flag(0, 0, "VOUT")
+    dlg = NetLabelDialog(None, existing)
+    dlg.set_names(["VIN", "VOUT", "CLK"])
+    assert dlg.name.lineEdit().selectedText() == "VOUT"
+    accepted = []
+    dlg.accepted.connect(lambda: accepted.append(True))
+    dlg.name.lineEdit().returnPressed.emit()
+    assert accepted == [True]
+    _dispose(dlg)
+
+    # 2. Generous FlagItem hit-testing (anchor, gap, text center, text edge)
+    win = MainWindow()
+    win.resize(1000, 800)
+    win.show()
+    win.new_schematic()
+    sw = win.schematic()
+    sw.doc.sch.items[:] = [asc.Wire(0, 0, 128, 0), asc.Flag(64, 0, "VOUT")]
+    sw.doc.scene.rebuild()
+
+    flag = sw.doc.sch.flags[0]
+    item = sw.doc.scene.item_of[id(flag)]
+    text_rect = text_bounds(*item._text)
+    for probe_pt in (
+        QPointF(flag.x, flag.y),                              # anchor on the wire
+        QPointF(flag.x, flag.y - 3),                          # gap between wire and text
+        text_rect.center(),                                   # center of rendered text
+        QPointF(text_rect.right() + 2, text_rect.center().y()),  # padded text edge
+    ):
+        hits = sw.doc.scene.model_items_at(probe_pt)
+        assert hits and hits[0] is flag, f"Expected Flag hit at {probe_pt}, got {hits}"
+
+    # 3. place_label_at() snaps onto the wire and commits directly
+    with mock.patch("pyltspice.ui.dialogs.NetLabelDialog.exec", return_value=QDialog.Accepted), \
+         mock.patch("pyltspice.ui.dialogs.NetLabelDialog.apply_to",
+                    side_effect=lambda f: setattr(f, "name", "QUICK")):
+        sw.place_label_at(QPointF(30, 10))
+    quick = [f for f in sw.doc.sch.flags if f.name == "QUICK"]
+    assert len(quick) == 1 and (quick[0].x, quick[0].y) == (32, 0)
+    assert connectivity(sw.doc.sch, sw.doc.lib).net_at(32, 0) == "VOUT" or \
+           connectivity(sw.doc.sch, sw.doc.lib).net_at(32, 0) == "QUICK"
+
+    sw.doc.undo.setClean()
+    win.close()
+
+
+@needs_lib
+def test_component_hover_flavor_text(qapp):
+    """Hovering over a component in idle mode shows flavor text in the bottom-left status bar
+    (keeping coord_label on the right) and clears cleanly when moving off, leaving, or switching."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    from pyltspice.ui.main_window import MainWindow, PlotWindow
+    from pyltspice.ui.waveform import WaveformViewer
+
+    win = MainWindow()
+    win.resize(1000, 800)
+    win.show()
+    win.new_schematic()
+    sw = win.schematic()
+    view = sw.view
+
+    # Place a resistor (basic primitive) and an IC with a rich .asy Description (NE555)
+    r1 = asc.SymbolInst("res", 0, 0, "R0", {}, {"InstName": "R1", "Value": "10k"})
+    u1 = asc.SymbolInst("Misc\\NE555", 240, 0, "R0", {}, {"InstName": "U1", "Value": "NE555"})
+    sw.doc.sch.items[:] = [r1, u1]
+    sw.doc.scene.rebuild()
+    view.resetTransform()
+    view.centerOn(120, 48)
+    qapp.processEvents()
+
+    def hover_scene(x, y):
+        pt = view.mapFromScene(QPointF(x, y))
+        ev = QMouseEvent(
+            QEvent.MouseMove, QPointF(pt), QPointF(view.viewport().mapToGlobal(pt)),
+            Qt.NoButton, Qt.NoButton, Qt.NoModifier,
+        )
+        view.mouseMoveEvent(ev)
+        qapp.processEvents()
+
+    r1_center = sw.doc.scene.item_of[id(r1)].shape().boundingRect().center()
+    u1_center = sw.doc.scene.item_of[id(u1)].shape().boundingRect().center()
+
+    # 1. Hovering over R1 populates the bottom-left status bar and keeps coord_label on the right
+    hover_scene(r1_center.x(), r1_center.y())
+    text_r1 = win.status_label.text()
+    assert "R1 · 10k" in text_r1
+    assert "resistor" in text_r1.lower()
+    assert win.coord_label.isVisible() and "X:" in win.coord_label.text()
+
+    # 2. Hovering over U1 (NE555) shows its .asy Description
+    hover_scene(u1_center.x(), u1_center.y())
+    text_u1 = win.status_label.text()
+    assert "U1 · NE555" in text_u1
+    assert "555" in text_u1 and "timer" in text_u1.lower()
+
+    # 3. Built-in fallback when a primitive symbol lacks SYMATTR Description
+    c_no_desc = asc.SymbolInst("cap", 0, 0, "R0", {}, {"InstName": "C1", "Value": "10u"})
+    sym_cap = sw.doc.lib.get("cap", sw.doc.local_dirs)
+    orig_desc = sym_cap.attrs.pop("Description", None) if sym_cap else None
+    try:
+        assert sw.component_hover_text(c_no_desc) == "C1 · 10u — Capacitor"
+    finally:
+        if sym_cap is not None and orig_desc is not None:
+            sym_cap.attrs["Description"] = orig_desc
+
+    # 4. Moving away onto empty paper clears the flavor text
+    hover_scene(-200, -200)
+    assert win.status_label.text() == ""
+
+    # 5. Leaving the viewport clears the flavor text
+    hover_scene(r1_center.x(), r1_center.y())
+    assert "R1 · 10k" in win.status_label.text()
+    view.leaveEvent(QEvent(QEvent.Leave))
+    qapp.processEvents()
+    assert win.status_label.text() == ""
+
+    # 6. Switching to a plot window clears the flavor text
+    import numpy as np
+    from pyltspice.sim.rawfile import Plot, Variable
+    hover_scene(u1_center.x(), u1_center.y())
+    assert "U1 · NE555" in win.status_label.text()
+    plot = Plot(title="t", plotname="Transient Analysis", flags={"real"},
+                variables=[Variable(0, "time", "time"), Variable(1, "V(a)", "voltage")],
+                data=np.array([[0.0, 1.0], [0.0, 1.0]]))
+    pw = PlotWindow(WaveformViewer(plot, "t"), source=sw)
+    win._add_window(pw, "Plot")
+    qapp.processEvents()
+    assert win.status_label.text() == ""
+
+    sw.doc.undo.setClean()
+    win.close()
+
+
+@needs_lib
+def test_wire_tool_magnetic_snap_and_place_hint(qapp):
+    """WireTool magnetically snaps onto nearby component pins and wires (eliminating off-by-one-grid
+    misses), updates status bar hints, and PlaceTool displays a placement shortcut hint."""
+    from pyltspice.model.netlist import connectivity
+    from pyltspice.ui.main_window import MainWindow
+
+    win = MainWindow()
+    win.resize(1000, 800)
+    win.show()
+    win.new_schematic()
+    sw = win.schematic()
+    view = sw.view
+    view.resetTransform()
+    view.centerOn(80, 48)
+    qapp.processEvents()
+
+    # PlaceTool status hint
+    sw.place_symbol("res")
+    assert "Click to place res" in sw.tool.status
+    assert "Ctrl+R Rotate" in sw.tool.status
+    assert "Ctrl+E Mirror" in sw.tool.status
+    sw.set_tool(None)
+
+    # Two resistors: R1 top pin at (16, 16), R2 top pin at (144, 16)
+    r1 = asc.SymbolInst("res", 0, 0, "R0", {}, {"InstName": "R1", "Value": "1k"})
+    r2 = asc.SymbolInst("res", 128, 0, "R0", {}, {"InstName": "R2", "Value": "2k"})
+    sw.doc.sch.items[:] = [r1, r2]
+    sw.doc.scene.rebuild()
+
+    sw.start_wire()
+    assert "Click to start wire" in sw.tool.status
+
+    # Click 9 units off R1's top pin (16, 16) -> normal grid snap would land at (32, 32),
+    # but magnetic snap pulls it right onto (16, 16).
+    _click(view, 25, 25)
+    assert sw.tool.start is not None
+    assert (int(sw.tool.start.x()), int(sw.tool.start.y())) == (16, 16)
+    assert sw.tool.snap_target is not None and sw.tool.snap_target.kind == "pin"
+
+    # Click 9 units off R2's top pin (144, 16) -> snaps to (144, 16) and finishes the wire
+    _click(view, 135, 25)
+    assert sw.tool.start is None
+    assert len(sw.doc.sch.wires) == 1
+    w = sw.doc.sch.wires[0]
+    assert (w.x1, w.y1, w.x2, w.y2) == (16, 16, 144, 16)
+
+    conn = connectivity(sw.doc.sch, sw.doc.lib)
+    assert conn.net_at(16, 16) == conn.net_at(144, 16) is not None
+
+    sw.set_tool(None)
+    sw.doc.undo.setClean()
+    win.close()
+
+
+@needs_lib
+def test_idle_double_click_component_edits(qapp):
+    """Double-clicking a component in IdleTool opens the component editor when not probing,
+    and does nothing when probe mode is active."""
+    from unittest import mock
+    from PySide6.QtCore import QPointF
+    from pyltspice.ui.main_window import MainWindow
+
+    win = MainWindow()
+    win.resize(1000, 800)
+    win.show()
+    win.new_schematic()
+    sw = win.schematic()
+    view = sw.view
+
+    r1 = asc.SymbolInst("res", 0, 0, "R0", {}, {"InstName": "R1", "Value": "1k"})
+    sw.doc.sch.items[:] = [r1]
+    sw.doc.scene.rebuild()
+    view.resetTransform()
+    view.centerOn(16, 48)
+    qapp.processEvents()
+
+    center = sw.doc.scene.item_of[id(r1)].shape().boundingRect().center()
+    vp = view.mapFromScene(QPointF(center.x(), center.y()))
+
+    # Not in probe mode: double-click calls edit_object on R1
+    with mock.patch.object(sw, "edit_object") as edit_mock:
+        QTest.mouseDClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, vp)
+        assert edit_mock.call_count == 1
+        assert edit_mock.call_args.args[0] is r1
+
+    # In probe mode: double-click does NOT open edit_object
+    sw.sim_plot = _tran_plot()
+    with mock.patch.object(sw, "edit_object") as edit_mock:
+        QTest.mouseDClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, vp)
+        assert edit_mock.call_count == 0
+
+    sw.doc.undo.setClean()
+    win.close()
+
+
+@needs_lib
+def test_component_dialog_recent_and_enter_to_accept(qapp):
+    """ComponentDialog tracks up to 8 recently used symbols, shows folder/match counts,
+    and accepts the highlighted symbol when Enter is pressed in the search box."""
+    from PySide6.QtWidgets import QDialog
+    from pyltspice.model.library import SymbolLibrary
+    from pyltspice.ui.component_dialog import ComponentDialog
+
+    lib = SymbolLibrary()
+    ComponentDialog.clear_recent()
+    try:
+        dlg = ComponentDialog(lib)
+        dlg.setVisible(True)
+        qapp.processEvents()
+
+        # No recents yet -> recent bar is hidden; count_label shows folder counts
+        assert not dlg.recent_bar.isVisible()
+        assert "symbol" in dlg.count_label.text().lower()
+
+        # Type in search box and press Enter -> immediately accepts highlighted symbol
+        QTest.keyClicks(dlg.search, "res")
+        qapp.processEvents()
+        assert "match" in dlg.count_label.text().lower()
+        assert not dlg.recent_bar.isVisible()
+        QTest.keyClick(dlg.search, Qt.Key_Return)
+        qapp.processEvents()
+        assert dlg.result() == QDialog.Accepted
+        assert dlg.selected.lower() == "res"
+        assert ComponentDialog.recent_symbols() == ["res"]
+        _dispose(dlg)
+
+        # Record another recent and reopen: recent bar is visible when search is empty
+        ComponentDialog.record_recent("cap")
+        assert ComponentDialog.recent_symbols()[:2] == ["cap", "res"]
+
+        dlg2 = ComponentDialog(lib)
+        dlg2.setVisible(True)
+        qapp.processEvents()
+        assert dlg2.recent_bar.isVisible()
+        assert [b.text().lower() for b in dlg2.recent_buttons[:2]] == ["cap", "res"]
+
+        # Typing hides recent bar; clearing restores it
+        dlg2.search.setText("npn")
+        qapp.processEvents()
+        assert not dlg2.recent_bar.isVisible()
+        dlg2.search.clear()
+        qapp.processEvents()
+        assert dlg2.recent_bar.isVisible()
+
+        # Clicking a recent chip immediately selects & accepts that symbol
+        dlg2.recent_buttons[1].click()
+        qapp.processEvents()
+        assert dlg2.result() == QDialog.Accepted
+        assert dlg2.selected.lower() == "res"
+        assert ComponentDialog.recent_symbols()[0].lower() == "res"
+        _dispose(dlg2)
+
+        # Cap at MAX_RECENT (8)
+        for i in range(12):
+            ComponentDialog.record_recent(f"sym_{i}")
+        assert len(ComponentDialog.recent_symbols()) == ComponentDialog.MAX_RECENT == 8
+    finally:
+        ComponentDialog.clear_recent()

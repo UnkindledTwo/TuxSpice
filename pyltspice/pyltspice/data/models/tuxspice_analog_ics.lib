@@ -1,0 +1,124 @@
+* TuxSpice analog IC macro-models (ngspice-native):
+*   - Op-amps:              CA3130, CA3140, CA3240, LM224, LM258  (In+ In- V+ V- OUT)
+*   - Instrumentation amps: AD620, AD623                          (IN- IN+ RG1 RG2 V+ V- OUT REF)
+*   - Comparators (OC):     LM239, LM293, LM311                   (In+ In- V+ V- OUT)
+*   - Temperature sensor:   LM35                                  (VCC OUT GND)
+* Self-contained with distinct internal helper names so it can be combined freely
+* with tuxspice_opamps.lib in the same netlist.
+
+* ---- Op-amp behavioural core ----
+.subckt TUX_OPAMP2 inp inn vp vn out params: Aol=100k GBW=1Meg SR=1Meg Vos=1m Ib=10n Ios=1n
++ Rin=1Meg Iq=1m Vohr=1.5 Volr=1.5 Rout=50 Ilim=25m
+Vos ip inp {Vos}
+Iip ip vn {Ib+Ios/2}
+Iin inn vn {Ib-Ios/2}
+Rin ip inn {Rin}
+Iq vp vn {Iq}
+Bmid mid 0 V=(V(vp)+V(vn))/2
+Rg n1 mid 1Meg
+Cg n1 mid {Aol/(1Meg*6.2832*GBW)}
+Bgm mid n1 I={SR*Aol/(1Meg*6.2832*GBW)}*tanh((V(ip)-V(inn))*6.2832*GBW/SR)
+Bhi hi 0 V=V(vp)-{Vohr}
+Blo lo 0 V=V(vn)+{Volr}
+Dhi n1 hi TUX_DCLAMP2
+Dlo lo n1 TUX_DCLAMP2
+Bsrc vp out I=0.5*({Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim}))+sqrt(({Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim})))**2+1e-12))
+Bsnk out vn I=0.5*(sqrt(({Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim})))**2+1e-12)-{Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim})))
+.model TUX_DCLAMP2 D(Is=1e-14 N=0.1)
+.ends TUX_OPAMP2
+
+* BiMOS MOSFET-input op-amps
+.subckt CA3130 1 2 3 4 5
+X1 1 2 3 4 5 TUX_OPAMP2 Aol=320k GBW=4Meg SR=10Meg Vos=8m Ib=5p Ios=0.5p Rin=1.5T Iq=2m Vohr=0.05 Volr=0.05 Rout=50 Ilim=20m
+.ends CA3130
+
+.subckt CA3140 1 2 3 4 5
+X1 1 2 3 4 5 TUX_OPAMP2 Aol=100k GBW=4.5Meg SR=9Meg Vos=5m Ib=10p Ios=0.5p Rin=1.5T Iq=4m Vohr=2.0 Volr=0.1 Rout=60 Ilim=25m
+.ends CA3140
+
+.subckt CA3240 1 2 3 4 5
+X1 1 2 3 4 5 TUX_OPAMP2 Aol=100k GBW=4.5Meg SR=9Meg Vos=5m Ib=10p Ios=0.5p Rin=1.5T Iq=4m Vohr=2.0 Volr=0.1 Rout=60 Ilim=25m
+.ends CA3240
+
+* Industrial single-supply bipolar op-amps (LM224 quad, LM258 dual)
+.subckt LM224 1 2 3 4 5
+X1 1 2 3 4 5 TUX_OPAMP2 Aol=100k GBW=1.2Meg SR=0.5Meg Vos=2m Ib=-20n Ios=2n Rin=10Meg Iq=0.175m Vohr=1.5 Volr=0.02 Rout=50 Ilim=30m
+.ends LM224
+
+.subckt LM258 1 2 3 4 5
+X1 1 2 3 4 5 TUX_OPAMP2 Aol=100k GBW=1Meg SR=0.3Meg Vos=2m Ib=-20n Ios=2n Rin=10Meg Iq=0.35m Vohr=1.5 Volr=0.02 Rout=50 Ilim=30m
+.ends LM258
+
+* ---- Instrumentation amplifier behavioural core (3-op-amp topology) ----
+* Pins: IN- IN+ RG1 RG2 V+ V- OUT REF
+* Gain: G = 1 + 2*Rf / Rg  (with external Rg connected between RG1 and RG2; G = 1 if open)
+.subckt TUX_INA_CORE inn inp rg1 rg2 vp vn out ref params: Rf=24.7k GBW=1Meg SR=1.2Meg
++ Vos=50u Ib=1n Rin=10G Iq=1m Vohr=1.2 Volr=1.1 Rout=50 Ilim=18m
+* Input offset, bias currents, and differential input resistance
+Vos ip inp {Vos}
+Iip ip vn {Ib}
+Iin inn vn {Ib}
+Rin ip inn {Rin}
+* Input stage A1 (IN+ -> RG2 -> o1) and A2 (IN- -> RG1 -> o2)
+* High-gain fast input followers force V(rg2) = V(ip) and V(rg1) = V(inn)
+Ea1 o1 0 ip rg2 1e6
+Ea2 o2 0 inn rg1 1e6
+Rf1 o1 rg2 {Rf}
+Rf2 o2 rg1 {Rf}
+* Unity-gain difference amplifier stage referenced to REF
+R1 o2 dneg 10k
+R2 dneg out 10k
+R3 o1 dpos 10k
+R4 dpos ref 10k
+Xout dpos dneg vp vn out TUX_OPAMP2 Aol=200k GBW={GBW} SR={SR} Vos=0 Ib=0 Ios=0 Rin=1G Iq={Iq} Vohr={Vohr} Volr={Volr} Rout={Rout} Ilim={Ilim}
+.ends TUX_INA_CORE
+
+* AD620: G = 1 + 49.4k / Rg  (Rf = 24.7k)
+.subckt AD620 inn inp rg1 rg2 vp vn out ref
+X1 inn inp rg1 rg2 vp vn out ref TUX_INA_CORE Rf=24.7k GBW=1Meg SR=1.2Meg Vos=50u Ib=0.5n Rin=10G Iq=0.9m Vohr=1.2 Volr=1.1 Rout=50 Ilim=18m
+.ends AD620
+
+* AD623: G = 1 + 100k / Rg  (Rf = 50k), single-supply rail-to-rail output
+.subckt AD623 inn inp rg1 rg2 vp vn out ref
+X1 inn inp rg1 rg2 vp vn out ref TUX_INA_CORE Rf=50k GBW=800k SR=0.3Meg Vos=100u Ib=17n Rin=2G Iq=0.375m Vohr=0.1 Volr=0.05 Rout=50 Ilim=15m
+.ends AD623
+
+* ---- Open-collector comparator behavioural core ----
+* Pins: In+ In- V+ V- OUT
+* Pulls OUT low (toward V-) when V(In+) < V(In-), Hi-Z when V(In+) > V(In-).
+.subckt TUX_COMP_OC inp inn vp vn out params: Vos=2m Ib=-25n Rin=10Meg Iq=0.2m
++ Vtrans=0.5m Tau=80n Ron=25 Isink=16m Roff=100Meg
+Vos ip inp {Vos}
+Iip ip vn {Ib}
+Iin inn vn {Ib}
+Rin ip inn {Rin}
+Iq vp vn {Iq}
+* Decision node sw in [0, 1]: 1 when V(ip) < V(inn), 0 when V(ip) > V(inn)
+Bdrv 0 sw I=0.5*(1-tanh((V(ip)-V(inn))/{Vtrans}))
+Rsw sw 0 1
+Csw sw 0 {Tau}
+* Open-collector output sink (current flows from OUT to V- only when V(out,vn) > 0)
+Bvpos vpos 0 V=0.5*(V(out,vn)+sqrt(V(out,vn)**2+1e-6))
+Bout out vn I=V(sw)*{Isink}*tanh(V(vpos)/({Ron}*{Isink}))+V(out,vn)/{Roff}
+.ends TUX_COMP_OC
+
+.subckt LM239 1 2 3 4 5
+X1 1 2 3 4 5 TUX_COMP_OC Vos=2m Ib=-25n Rin=10Meg Iq=0.2m Vtrans=0.5m Tau=100n Ron=25 Isink=16m Roff=100Meg
+.ends LM239
+
+.subckt LM293 1 2 3 4 5
+X1 1 2 3 4 5 TUX_COMP_OC Vos=2m Ib=-25n Rin=10Meg Iq=0.4m Vtrans=0.5m Tau=100n Ron=25 Isink=16m Roff=100Meg
+.ends LM293
+
+.subckt LM311 1 2 3 4 5
+X1 1 2 3 4 5 TUX_COMP_OC Vos=2m Ib=100n Rin=10Meg Iq=5m Vtrans=0.3m Tau=50n Ron=10 Isink=50m Roff=100Meg
+.ends LM311
+
+* ---- Precision Centigrade temperature sensor (VCC OUT GND) ----
+* Outputs 10 mV / degC using circuit temperature `temp` (default 27 C -> 270 mV).
+.subckt LM35 vcc out gnd
+Biq vcc gnd I=60u*0.5*(1+tanh((V(vcc,gnd)-2.0)/0.3))
+Btemp int gnd V=0.01*temp*0.5*(1+tanh((V(vcc,gnd)-2.5)/0.3))
+Rout int out 0.5
+Cout out gnd 10p
+.ends LM35

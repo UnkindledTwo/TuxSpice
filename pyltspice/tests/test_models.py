@@ -295,3 +295,312 @@ def test_germanium_leakage(tmp_path):
 def _card_text(ext, name):
     return next(l for l in (config.BUNDLED_MODELS / f"tuxspice.{ext}").read_text().splitlines()
                 if l.startswith(f".model {name} "))
+
+
+# ---- 555 timer models & symbols ----
+
+TIMERS = ("NE555", "LM555", "TLC555")
+
+
+@pytest.mark.parametrize("name", TIMERS)
+def test_555_symbols_match_subckt(name):
+    from pyltspice.model.asy import load_asy
+    sym = load_asy(config.BUNDLED_SYM / "Misc" / f"{name}.asy")
+    assert sym.attrs["SpiceModel"] == name and sym.attrs["Prefix"] == "X"
+    assert sym.attrs["ModelFile"] == "tuxspice_555.lib"
+    assert [p.name for p in sorted(sym.pins, key=lambda p: int(p.attrs.get("SpiceOrder", 0)))] == \
+        ["GND", "TRIG", "OUT", "RST", "CV", "THRS", "DIS", "Vcc"]
+
+
+@pytest.mark.parametrize("part,vcc,voh_min,voh_max", [
+    ("NE555", 9.0, 7.2, 8.1),
+    ("LM555", 9.0, 7.2, 8.1),
+    ("TLC555", 5.0, 4.7, 5.05),
+])
+def test_555_astable_oscillator(tmp_path, part, vcc, voh_min, voh_max):
+    """555 astable: f = 1.44 / ((R1 + 2*R2)*C), duty = (R1 + R2) / (R1 + 2*R2)."""
+    r1, r2, c = 10e3, 22e3, 10e-9
+    f_want = 1.4427 / ((r1 + 2 * r2) * c)
+    duty_want = (r1 + r2) / (r1 + 2 * r2)
+    nl = (f"* 555 astable {part}\n"
+          f"Vcc vcc 0 {vcc}\n"
+          f"R1 vcc dis {r1}\n"
+          f"R2 dis cap {r2}\n"
+          f"C1 cap 0 {c} IC=0\n"
+          f"Ccv cv 0 1n\n"
+          f"X1 0 cap out vcc cv cap dis vcc {part}\n"
+          f".lib tuxspice_555.lib\n"
+          f".tran 1u 3m 0 2u uic\n.end\n")
+    res = Simulator(nl, tmp_path / f"ast_{part}").run()
+    assert res.ok, res.errors
+    p = res.main_plot()
+    vs = VectorSet(p)
+    t = np.real(p.x)
+    out = np.real(vs.get("V(out)"))
+    cap = np.real(vs.get("V(cap)"))
+    # inspect steady-state oscillations after t = 0.5 ms
+    mask = t > 0.5e-3
+    ts, os_, cs = t[mask], out[mask], cap[mask]
+    assert voh_min < float(np.max(os_)) < voh_max
+    assert float(np.min(os_)) < 0.3
+    # capacitor swings between 1/3 Vcc and 2/3 Vcc
+    assert abs(float(np.min(cs)) - vcc / 3) < 0.25
+    assert abs(float(np.max(cs)) - 2 * vcc / 3) < 0.25
+    mid = 0.5 * (float(np.max(os_)) + float(np.min(os_)))
+    high = os_ > mid
+    rises = np.where((~high[:-1]) & high[1:])[0]
+    falls = np.where(high[:-1] & (~high[1:]))[0]
+    assert len(rises) >= 4
+    periods = np.diff(ts[rises])
+    f_got = 1.0 / float(np.mean(periods))
+    assert abs(f_got - f_want) / f_want < 0.05, (part, f_got, f_want)
+    # duty cycle from matched rising -> falling intervals
+    t_rise = ts[rises[0]]
+    f_after = ts[falls[ts[falls] > t_rise]]
+    assert len(f_after) >= 1
+    duty_got = float(f_after[0] - t_rise) / float(periods[0])
+    assert abs(duty_got - duty_want) < 0.05, (part, duty_got, duty_want)
+
+
+def test_555_monostable_and_reset(tmp_path):
+    """NE555 monostable pulse width t_w = ln(3)*R*C = 1.1*R*C, and active-low RST."""
+    r, c = 10e3, 10e-9
+    tw_want = np.log(3.0) * r * c
+    nl = (f"* 555 monostable\n"
+          f"Vcc vcc 0 9\n"
+          f"Vtrig trig 0 PULSE(9 0 50u 100n 100n 10u 1m)\n"
+          f"Vrst rst 0 PULSE(9 0 350u 100n 100n 50u 1m)\n"
+          f"R1 vcc cap {r}\n"
+          f"C1 cap 0 {c} IC=0\n"
+          f"Ccv cv 0 10n\n"
+          f"X1 0 trig out rst cv cap cap vcc NE555\n"
+          f".lib tuxspice_555.lib\n"
+          f".tran 1u 500u 0 1u uic\n.end\n")
+    res = Simulator(nl, tmp_path / "mono555").run()
+    assert res.ok, res.errors
+    p = res.main_plot()
+    t = np.real(p.x)
+    out = np.real(VectorSet(p).get("V(out)"))
+    high = out > 4.0
+    rises = np.where((~high[:-1]) & high[1:])[0]
+    falls = np.where(high[:-1] & (~high[1:]))[0]
+    assert len(rises) >= 1 and len(falls) >= 1
+    tw_got = float(t[falls[0]] - t[rises[0]])
+    assert abs(tw_got - tw_want) / tw_want < 0.06, (tw_got, tw_want)
+
+
+def test_schematic_with_bundled_555_simulates(tmp_path):
+    """Misc\\LM555 from TuxSpice's symbols auto-includes tuxspice_555.lib and oscillates."""
+    from pyltspice.model import asc
+    from pyltspice.model.library import default_library
+    from pyltspice.model.netlist import generate_netlist
+    sch = asc.parse_asc("Version 4\nSHEET 1 880 680\n"
+                        "SYMBOL Misc\\\\LM555 0 0 R0\nSYMATTR InstName U1\n"
+                        "FLAG -112 -96 0\nFLAG -112 -32 cap\nFLAG -112 32 out\nFLAG -112 96 vcc\n"
+                        "FLAG 112 96 cv\nFLAG 112 32 cap\nFLAG 112 -32 dis\nFLAG 112 -96 vcc\n"
+                        "TEXT 0 200 Left 2 !Vcc vcc 0 9\\nR1 vcc dis 10k\\nR2 dis cap 22k\\nC1 cap 0 10n IC=0\n"
+                        "TEXT 0 240 Left 2 !.tran 2u 2m 0 2u uic\n")
+    nl = generate_netlist(sch, default_library()).text
+    assert "XU1 0 cap out vcc cv cap dis vcc LM555" in nl and "tuxspice_555.lib" in nl
+    res = Simulator(nl, tmp_path / "sch555").run()
+    assert res.ok, res.errors
+    out = np.real(VectorSet(res.main_plot()).get("V(out)"))
+    assert float(np.max(out)) > 7.0 and float(np.min(out)) < 0.3
+
+
+# ---- CD4000 CMOS logic models & symbols ----
+
+CD4000_PINS = {
+    "CD4001B": ["A", "B", "Y", "VDD", "VSS"],
+    "CD4011B": ["A", "B", "Y", "VDD", "VSS"],
+    "CD4013B": ["D", "CLK", "SET", "RST", "Q", "QN", "VDD", "VSS"],
+    "CD4017B": ["CLK", "INH", "RST", "Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "CO", "VDD", "VSS"],
+    "CD4049UB": ["A", "Y", "VDD", "VSS"],
+    "CD4066B": ["IN", "OUT", "CTRL", "VDD", "VSS"],
+    "CD4069UB": ["A", "Y", "VDD", "VSS"],
+    "CD4070B": ["A", "B", "Y", "VDD", "VSS"],
+    "CD4071B": ["A", "B", "Y", "VDD", "VSS"],
+    "CD4081B": ["A", "B", "Y", "VDD", "VSS"],
+    "CD4093B": ["A", "B", "Y", "VDD", "VSS"],
+}
+
+
+@pytest.mark.parametrize("name,pins", sorted(CD4000_PINS.items()))
+def test_cd4000_symbols_match_subckt(name, pins):
+    from pyltspice.model.asy import load_asy
+    sym = load_asy(config.BUNDLED_SYM / "CD4000" / f"{name}.asy")
+    assert sym.attrs["SpiceModel"] == name and sym.attrs["Prefix"] == "X"
+    assert sym.attrs["ModelFile"] == "tuxspice_cd4000.lib"
+    assert [p.name for p in sorted(sym.pins, key=lambda p: int(p.attrs.get("SpiceOrder", 0)))] == pins
+
+
+@pytest.mark.parametrize("vdd", [5.0, 12.0])
+def test_cd4000_combinational_gates_truth_table(tmp_path, vdd):
+    """Verify NOR/NAND/XOR/OR/AND/INV truth tables and rail-to-rail swing at 5 V and 12 V."""
+    # 4 intervals of 10 us each: (A, B) = (0,0), (0,1), (1,0), (1,1)
+    nl = (f"* cd4000 gates {vdd}V\n"
+          f"Vdd vdd 0 {vdd}\n"
+          f"Va a 0 PWL(0 0 19.9u 0 20u {vdd} 40u {vdd})\n"
+          f"Vb b 0 PWL(0 0 9.9u 0 10u {vdd} 19.9u {vdd} 20u 0 29.9u 0 30u {vdd} 40u {vdd})\n"
+          f"Xnor a b y_nor vdd 0 CD4001B\n"
+          f"Xnand a b y_nand vdd 0 CD4011B\n"
+          f"Xxor a b y_xor vdd 0 CD4070B\n"
+          f"Xor a b y_or vdd 0 CD4071B\n"
+          f"Xand a b y_and vdd 0 CD4081B\n"
+          f"Xinv1 a y_inv1 vdd 0 CD4049UB\n"
+          f"Xinv2 a y_inv2 vdd 0 CD4069UB\n"
+          f".lib tuxspice_cd4000.lib\n"
+          f".tran 100n 40u\n.end\n")
+    res = Simulator(nl, tmp_path / f"cd_gates_{int(vdd)}").run()
+    assert res.ok, res.errors
+    p = res.main_plot()
+    vs = VectorSet(p)
+    t = np.real(p.x)
+    sample_t = [5e-6, 15e-6, 25e-6, 35e-6]
+    expected = {
+        "y_nor":  [1, 0, 0, 0],
+        "y_nand": [1, 1, 1, 0],
+        "y_xor":  [0, 1, 1, 0],
+        "y_or":   [0, 1, 1, 1],
+        "y_and":  [0, 0, 0, 1],
+        "y_inv1": [1, 1, 0, 0],
+        "y_inv2": [1, 1, 0, 0],
+    }
+    for node, bits in expected.items():
+        y = np.real(vs.get(f"V({node})"))
+        for ts, bit in zip(sample_t, bits):
+            val = float(np.interp(ts, t, y))
+            want = vdd if bit else 0.0
+            assert abs(val - want) < 0.05 * vdd, (node, ts, val, want)
+
+
+def test_cd4093_schmitt_hysteresis(tmp_path):
+    """CD4093B NAND Schmitt trigger shows distinct Vt+ (~0.60*VDD) and Vt- (~0.38*VDD)."""
+    vdd = 10.0
+    nl = (f"* cd4093 hysteresis\n"
+          f"Vdd vdd 0 {vdd}\n"
+          f"Vin a 0 PWL(0 0 100u {vdd} 200u 0)\n"
+          f"X1 a vdd y vdd 0 CD4093B\n"
+          f".lib tuxspice_cd4000.lib\n"
+          f".tran 100n 200u 0 200n\n.end\n")
+    res = Simulator(nl, tmp_path / "cd4093").run()
+    assert res.ok, res.errors
+    p = res.main_plot()
+    vs = VectorSet(p)
+    t = np.real(p.x)
+    a = np.real(vs.get("V(a)"))
+    y = np.real(vs.get("V(y)"))
+    # rising sweep (0..100 us): output falls from VDD to 0 at Vt+
+    rise_mask = t < 100e-6
+    yr = y[rise_mask]
+    ar = a[rise_mask]
+    idx_fall = int(np.argmax(yr < 0.5 * vdd))
+    vtp = float(ar[idx_fall])
+    # falling sweep (100..200 us): output rises from 0 to VDD at Vt-
+    fall_mask = t >= 100e-6
+    yf = y[fall_mask]
+    af = a[fall_mask]
+    idx_rise = int(np.argmax(yf > 0.5 * vdd))
+    vtn = float(af[idx_rise])
+    assert 5.5 < vtp < 6.5, vtp
+    assert 3.3 < vtn < 4.3, vtn
+    assert vtp - vtn > 1.8, (vtp, vtn)
+
+
+def test_cd4013_dff_toggle_and_async_set_rst(tmp_path):
+    """CD4013B wired as T-flip-flop (D=QN) toggles on each rising CLK edge and obeys SET/RST."""
+    vdd = 5.0
+    nl = (f"* cd4013 toggle\n"
+          f"Vdd vdd 0 {vdd}\n"
+          f"Vclk clk 0 PULSE(0 {vdd} 5u 50n 50n 5u 10u)\n"
+          f"Vset set 0 PWL(0 0 42u 0 42.1u {vdd} 45u {vdd} 45.1u 0)\n"
+          f"Vrst rst 0 PWL(0 0 52u 0 52.1u {vdd} 55u {vdd} 55.1u 0)\n"
+          f"X1 qn clk set rst q qn vdd 0 CD4013B\n"
+          f".lib tuxspice_cd4000.lib\n"
+          f".tran 50n 60u 0 100n\n.end\n")
+    res = Simulator(nl, tmp_path / "cd4013").run()
+    assert res.ok, res.errors
+    p = res.main_plot()
+    vs = VectorSet(p)
+    t = np.real(p.x)
+    q = np.real(vs.get("V(q)"))
+    qn = np.real(vs.get("V(qn)"))
+    # Rising clock edges at 5, 15, 25, 35 us -> Q should toggle 0 -> 1 -> 0 -> 1 -> 0
+    for ts, want_q in [(2e-6, 0), (8e-6, 1), (18e-6, 0), (28e-6, 1), (38e-6, 0)]:
+        qv = float(np.interp(ts, t, q))
+        qnv = float(np.interp(ts, t, qn))
+        assert abs(qv - want_q * vdd) < 0.3, (ts, qv, want_q)
+        assert abs(qnv - (1 - want_q) * vdd) < 0.3, (ts, qnv, want_q)
+    # Async SET at 42..45 us forces Q=1; async RST at 52..55 us forces Q=0
+    assert float(np.interp(44e-6, t, q)) > 4.7
+    assert float(np.interp(54e-6, t, q)) < 0.3
+
+
+def test_cd4017_decade_counter(tmp_path):
+    """CD4017B steps one-hot Q0..Q9 on each rising clock edge, wraps at 10, and toggles CO."""
+    vdd = 5.0
+    nl = (f"* cd4017 decade counter\n"
+          f"Vdd vdd 0 {vdd}\n"
+          f"Vclk clk 0 PULSE(0 {vdd} 5u 50n 50n 5u 10u)\n"
+          f"X1 clk 0 0 q0 q1 q2 q3 q4 q5 q6 q7 q8 q9 co vdd 0 CD4017B\n"
+          f".lib tuxspice_cd4000.lib\n"
+          f".tran 100n 115u 0 200n\n.end\n")
+    res = Simulator(nl, tmp_path / "cd4017").run()
+    assert res.ok, res.errors
+    p = res.main_plot()
+    vs = VectorSet(p)
+    t = np.real(p.x)
+    qs = [np.real(vs.get(f"V(q{i})")) for i in range(10)]
+    co = np.real(vs.get("V(co)"))
+    # Sample before first clock (state 0) and after each of the first 11 rising edges
+    for step in range(12):
+        ts = 2e-6 + step * 10e-6
+        active = step % 10
+        vals = [float(np.interp(ts, t, q)) for q in qs]
+        for idx, val in enumerate(vals):
+            want = vdd if idx == active else 0.0
+            assert abs(val - want) < 0.3, (step, idx, val, want)
+        co_val = float(np.interp(ts, t, co))
+        co_want = vdd if active < 5 else 0.0
+        assert abs(co_val - co_want) < 0.3, (step, co_val, co_want)
+
+
+def test_cd4066_analog_switch(tmp_path):
+    """CD4066B passes analog signal with low Ron when CTRL=VDD and isolates when CTRL=VSS."""
+    vdd = 10.0
+    nl = (f"* cd4066 switch\n"
+          f"Vdd vdd 0 {vdd}\n"
+          f"Vin in 0 4.0\n"
+          f"Vctrl ctrl 0 PWL(0 {vdd} 10u {vdd} 10.1u 0 20u 0)\n"
+          f"X1 in out ctrl vdd 0 CD4066B\n"
+          f"Rload out 0 10k\n"
+          f".lib tuxspice_cd4000.lib\n"
+          f".tran 100n 20u\n.end\n")
+    res = Simulator(nl, tmp_path / "cd4066").run()
+    assert res.ok, res.errors
+    p = res.main_plot()
+    t = np.real(p.x)
+    out = np.real(VectorSet(p).get("V(out)"))
+    v_on = float(np.interp(5e-6, t, out))
+    v_off = float(np.interp(15e-6, t, out))
+    # At 10 V supply, Ron ~ 133 ohm -> Vout ~ 4.0 * 10k / 10.133k = 3.947 V
+    assert 3.85 < v_on < 4.0, v_on
+    assert abs(v_off) < 1e-3, v_off
+
+
+def test_schematic_with_bundled_cd4000_simulates(tmp_path):
+    """CD4000\\CD4011B from TuxSpice's symbols auto-includes tuxspice_cd4000.lib."""
+    from pyltspice.model import asc
+    from pyltspice.model.library import default_library
+    from pyltspice.model.netlist import generate_netlist
+    sch = asc.parse_asc("Version 4\nSHEET 1 880 680\n"
+                        "SYMBOL CD4000\\\\CD4011B 0 0 R0\nSYMATTR InstName U1\n"
+                        "FLAG -48 -16 a\nFLAG -48 16 b\nFLAG 48 0 y\nFLAG 0 -48 vdd\nFLAG 0 48 0\n"
+                        "TEXT 0 200 Left 2 !Vdd vdd 0 5\\nVa a 0 5\\nVb b 0 5\n"
+                        "TEXT 0 240 Left 2 !.op\n")
+    nl = generate_netlist(sch, default_library()).text
+    assert "XU1 a b y vdd 0 CD4011B" in nl and "tuxspice_cd4000.lib" in nl
+    res = Simulator(nl, tmp_path / "sch4011").run()
+    assert res.ok, res.errors
+    assert float(np.real(VectorSet(res.plots[0]).get("V(y)"))[0]) < 0.1
+

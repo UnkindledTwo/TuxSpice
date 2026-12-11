@@ -3,10 +3,10 @@ import math
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QPen
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QMenu, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QFont, QPen
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QMenu, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
 from ..sim.spicenum import fmt
@@ -34,6 +34,87 @@ def plot_font():
 def trace_width():
     """Settings > Waveforms > Data trace width (1 = LTspice's thin default)."""
     return 1.2 * _setting("waveform/trace_width")
+
+
+def format_hover_coords(x: float, y: float, *, analysis: str = "", is_ac: bool = False,
+                        xunit: str = "", yunit: str = "", y2: float | None = None,
+                        y2unit: str = "") -> str:
+    """Format live hover coordinates with engineering suffixes and units."""
+    xlabel = "f" if is_ac else ("t" if analysis == "tran" else "x")
+    parts = [f"{xlabel} = {fmt(x, xunit, 5)}", f"y = {fmt(y, yunit, 5)}"]
+    if y2 is not None:
+        y2label = "φ" if is_ac and y2unit == "°" else "y2"
+        parts.append(f"{y2label} = {fmt(y2, y2unit, 5)}")
+    return "   ".join(parts)
+
+
+def format_stats_text(expr: str, stats: dict, xunit: str = "", yunit: str = "") -> str:
+    """Format waveform statistics (interval, Delta, Avg, RMS, Peak) as plain text."""
+    delta = stats.get("delta", stats["x1"] - stats["x0"])
+    lines = [
+        f"Waveform: {expr}",
+        f"Interval Start: {fmt(stats['x0'], xunit, 5)}",
+        f"Interval End: {fmt(stats['x1'], xunit, 5)}",
+        f"Delta: {fmt(delta, xunit, 5)}",
+        f"Average: {fmt(stats['avg'], yunit, 5)}",
+        f"RMS: {fmt(stats['rms'], yunit, 5)}",
+    ]
+    if "min" in stats and "max" in stats:
+        lines.append(f"Min: {fmt(stats['min'], yunit, 5)}")
+        lines.append(f"Max: {fmt(stats['max'], yunit, 5)}")
+    if "pp" in stats:
+        lines.append(f"Peak-to-Peak: {fmt(stats['pp'], yunit, 5)}")
+    if stats.get("duty") is not None:
+        lines.append(f"Duty Cycle: {stats['duty']:.2f}%")
+    return "\n".join(lines)
+
+
+def _duty_cycle(xs, ys) -> float | None:
+    """Time-weighted duty cycle (%) above the midpoint 0.5*(min+max), or None if not switching."""
+    ymin, ymax = float(np.min(ys)), float(np.max(ys))
+    if ymax - ymin <= 1e-6 * max(abs(ymax), abs(ymin), 1.0):
+        return None
+    d = ys - 0.5 * (ymin + ymax)
+    crossings = int(np.count_nonzero((d[:-1] < 0) & (d[1:] >= 0))
+                    + np.count_nonzero((d[:-1] >= 0) & (d[1:] < 0)))
+    if crossings < 2:
+        return None
+    T = float(xs[-1] - xs[0])
+    if T <= 0:
+        return None
+    dt = np.diff(xs)
+    d0, d1 = d[:-1], d[1:]
+    both_hi = (d0 >= 0) & (d1 >= 0)
+    cross = (d0 >= 0) ^ (d1 >= 0)
+    hi_t = float(np.sum(dt[both_hi]))
+    if np.any(cross):
+        denom = d1[cross] - d0[cross]
+        frac = np.where(d0[cross] >= 0, -d0[cross] / denom, d1[cross] / denom)
+        hi_t += float(np.sum(dt[cross] * np.clip(frac, 0.0, 1.0)))
+    return 100.0 * hi_t / T
+
+
+def format_cursor_text(viewer) -> str:
+    """Format active cursor positions and delta as plain text for clipboard."""
+    xu = "Hz" if viewer.is_ac else ("s" if viewer.analysis == "tran" else "V")
+    blocks = []
+    cur = {c.index: c for c in viewer.cursors}
+    for i in (1, 2):
+        c = cur.get(i)
+        if c is None:
+            continue
+        yu = "dB" if viewer.is_ac else unit_of(c.trace.expr)
+        blocks.append(f"Cursor {i} ({c.trace.expr})\n"
+                      f"  Horz: {fmt(c.x, xu, 6)}  Vert: {fmt(c.y, yu, 6)}")
+    if 1 in cur and 2 in cur:
+        dx = cur[2].x - cur[1].x
+        dy = cur[2].y - cur[1].y
+        yu = "dB" if viewer.is_ac else unit_of(cur[1].trace.expr)
+        diff = f"Diff (Cursor2 - Cursor1)\n  Horz: {fmt(dx, xu, 6)}  Vert: {fmt(dy, yu, 6)}"
+        if dx and not viewer.is_ac:
+            diff += f"\n  Freq: {fmt(1 / abs(dx), 'Hz', 6)}  Slope: {fmt(dy / dx, '', 6)}"
+        blocks.append(diff)
+    return "\n\n".join(blocks)
 
 
 def decimate(x, y, x0, x1, cols):
@@ -314,13 +395,30 @@ class CursorReadout(QWidget):
     def __init__(self, viewer):
         super().__init__(viewer, Qt.Tool)
         self.setWindowTitle("Cursors")
+        self._viewer = viewer
+        self._plain_text = ""
         self.label = QLabel()
         self.label.setTextFormat(Qt.RichText)
+        self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         f = self.label.font()
         f.setFamily("Monospace")
         self.label.setFont(f)
+        self.copy_btn = QPushButton("Copy Stats")
+        self.copy_btn.setToolTip("Copy cursor measurements to clipboard")
+        self.copy_btn.clicked.connect(self.copy_stats)
         lay = QVBoxLayout(self)
         lay.addWidget(self.label)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.copy_btn)
+        lay.addLayout(btn_row)
+
+    def copy_stats(self):
+        if self._plain_text:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(self._plain_text)
+            self._viewer.status.emit("Copied cursor stats to clipboard")
 
     def show_values(self, viewer):
         xu = "Hz" if viewer.is_ac else ("s" if viewer.analysis == "tran" else "V")
@@ -341,6 +439,7 @@ class CursorReadout(QWidget):
             if dx and not viewer.is_ac:
                 line += f"<br>&nbsp;Freq: {fmt(1 / abs(dx), 'Hz', 6)}&nbsp;&nbsp;Slope: {fmt(dy / dx, '', 6)}"
             rows.append(line)
+        self._plain_text = format_cursor_text(viewer)
         self.label.setText("<br><br>".join(rows))
         self.adjustSize()
 
@@ -357,11 +456,12 @@ class Pane(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.labels = QLabel()
+        self.labels.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.labels.setAlignment(Qt.AlignCenter)
         self.labels.setTextFormat(Qt.RichText)
         self.labels.linkActivated.connect(self._label_clicked)
         bg = theme().color("plot_background").name()
-        self.labels.setStyleSheet(f"background:{bg}; padding:2px;")
+        self.labels.setStyleSheet(f"background:{bg}; padding:3px 6px;")
         self.labels.setFont(plot_font())
         lay.addWidget(self.labels)
         is_ac = viewer.is_ac
@@ -400,12 +500,45 @@ class Pane(QWidget):
         except Exception:  # noqa: BLE001 - any odd x vector just keeps the default range
             pass
         self.left.setStyle(showValues=False)
+        self._hover_vline = pg.InfiniteLine(angle=90, movable=False, pen=self._hover_pen())
+        self._hover_hline = pg.InfiniteLine(angle=0, movable=False, pen=self._hover_pen())
+        for ln in (self._hover_vline, self._hover_hline):
+            ln.setZValue(50)
+            ln.setVisible(False)
+            pi.getViewBox().addItem(ln, ignoreBounds=True)
+        self.plot.installEventFilter(self)
+        self.plot.viewport().installEventFilter(self)
         self.plot.scene().sigMouseMoved.connect(self._mouse_moved)
         pi.getViewBox().sigXRangeChanged.connect(lambda *_: viewer.range_changed.emit())
         self.plot.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.plot.customContextMenuRequested.connect(lambda p: viewer.context_menu(self, self.plot.mapToGlobal(p)))
+        self.plot.customContextMenuRequested.connect(
+            lambda p: viewer.context_menu(self, QCursor.pos() if p.isNull() else self.plot.mapToGlobal(p))
+        )
         self.plot.scene().sigMouseClicked.connect(self._clicked)
         lay.addWidget(self.plot, 1)
+        self.refresh_labels()
+
+    @staticmethod
+    def _hover_pen():
+        c = QColor(theme().color("plot_axis"))
+        c.setAlpha(110)
+        pen = QPen(c)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DotLine)
+        pen.setWidthF(0.9)
+        return pen
+
+    def eventFilter(self, obj, ev):
+        if obj in (self.plot, self.plot.viewport()) and ev.type() == QEvent.Leave:
+            self._clear_hover()
+        return super().eventFilter(obj, ev)
+
+    def _clear_hover(self):
+        if self._hover_vline.isVisible():
+            self._hover_vline.setVisible(False)
+        if self._hover_hline.isVisible():
+            self._hover_hline.setVisible(False)
+        self.viewer._set_hover("")
 
     def _ensure_right(self, unit):
         if self.phase_vb is not None:
@@ -433,11 +566,29 @@ class Pane(QWidget):
             self.viewer.note_drag(pos)
         vb = self.plot.getPlotItem().getViewBox()
         if not vb.sceneBoundingRect().contains(pos):
+            self._clear_hover()
             return
         pt = vb.mapSceneToView(pos)
+        self._hover_vline.setValue(pt.x())
+        self._hover_hline.setValue(pt.y())
+        self._hover_vline.setVisible(True)
+        self._hover_hline.setVisible(True)
         x = 10 ** pt.x() if self.viewer.is_ac else pt.x()
-        xu = self.bottom.unit
-        self.viewer.status.emit(f"x = {fmt(x, xu, 5)}    y = {fmt(pt.y(), self.left.unit, 5)}")
+        y2, y2u = None, ""
+        if (self.phase_vb is not None and self.right is not None
+                and any(owner is self.phase_vb for t in self.traces for owner, _ in t.items)):
+            y2 = self.phase_vb.mapSceneToView(pos).y()
+            y2u = self.right.unit
+        text = format_hover_coords(
+            x, pt.y(),
+            analysis=self.viewer.analysis,
+            is_ac=self.viewer.is_ac,
+            xunit=self.bottom.unit,
+            yunit=self.left.unit,
+            y2=y2,
+            y2unit=y2u,
+        )
+        self.viewer._set_hover(text)
 
     def _clicked(self, ev):
         self.activated.emit(self)
@@ -467,8 +618,21 @@ class Pane(QWidget):
     def refresh_labels(self):
         parts = []
         for i, t in enumerate(self.traces):
-            parts.append(f'<a href="{i}" style="color:{t.color.name()}; text-decoration:none">{t.expr}</a>')
-        self.labels.setText("&nbsp;&nbsp;&nbsp;".join(parts) or "&nbsp;")
+            parts.append(
+                f'<a href="{i}" title="Click for cursors &amp; options • Ctrl+Click for Avg/RMS" '
+                f'style="color:{t.color.name()}; text-decoration:none; padding:0 2px;">{t.expr}</a>'
+            )
+        if parts:
+            self.labels.setCursor(Qt.PointingHandCursor)
+            self.labels.setText("&nbsp;&nbsp;&nbsp;&nbsp;".join(parts))
+        else:
+            self.labels.setCursor(Qt.ArrowCursor)
+            bg = self.plot.backgroundBrush().color()
+            muted = "#666666" if bg.isValid() and bg.lightnessF() > 0.5 else theme().color("plot_axis").name()
+            self.labels.setText(
+                f'<span style="color:{muted}; font-weight:normal">'
+                'Click a wire or component on the schematic to probe, or press A to add traces</span>'
+            )
 
     def add_trace(self, trace: Trace, x, y, steps):
         self.left.setStyle(showValues=True)
@@ -548,6 +712,7 @@ class Pane(QWidget):
 
 class WaveformViewer(QWidget):
     status = Signal(str)
+    hover_changed = Signal(str)
     traces_changed = Signal()
     save_plot_settings = Signal()
     range_changed = Signal()          # x range of a pane changed (zoom, pan)
@@ -585,17 +750,43 @@ class WaveformViewer(QWidget):
         self.meas_table = {}             # .meas name -> [(step label, value)] of the run (TuxSpice)
         self.color_steps = bool(_setting("tux/color_steps"))
         self.side = None                 # Measurements / Steps panel (wavepanel.SidePanel)
+        self._hover_text = ""
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         self.hsplit = QSplitter(Qt.Horizontal)
         self.split = QSplitter(Qt.Vertical)
         self.hsplit.addWidget(self.split)
         self.hsplit.setStretchFactor(0, 1)
-        lay.addWidget(self.hsplit)
+        lay.addWidget(self.hsplit, 1)
+        self.hover_label = QLabel("")
+        self.hover_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.hover_label.setFixedHeight(20)
+        self.hover_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        hf = QFont("Monospace", 9)
+        self.hover_label.setFont(hf)
+        self._style_hover_bar()
+        lay.addWidget(self.hover_label, 0)
         self.add_pane()
         stepped = len(self.steps()) > 1
         self.set_side_panel(meas=bool(_setting("tux/meas_panel")),
                             legend=stepped and bool(_setting("tux/step_legend")))
+
+    def _style_hover_bar(self):
+        bg = theme().color("plot_background").name()
+        fg = theme().color("plot_text").name()
+        border = theme().color("plot_axis").name()
+        self.hover_label.setStyleSheet(
+            f"background:{bg}; color:{fg}; border-top:1px solid {border}; padding:0 8px;"
+        )
+
+    def _set_hover(self, text: str):
+        if text == self._hover_text:
+            return
+        self._hover_text = text
+        self.hover_label.setText(text)
+        self.hover_changed.emit(text)
+        self.status.emit(text)
 
     @property
     def x(self):
@@ -697,6 +888,25 @@ class WaveformViewer(QWidget):
                 p.remove_trace(t)
 
     # -- menus
+    def build_context_menu(self, pane):
+        """Build the right-click context menu for a plot pane."""
+        m = QMenu(self)
+        m.addAction("Zoom to Fit", self.autorange)
+        add_act = m.addAction("Add Traces...\tA", lambda: self.add_traces_dialog(pane))
+        add_act.setToolTip("Add traces to this plot pane (A)")
+        del_act = m.addAction("Delete Traces", lambda: self._delete_all(pane))
+        del_act.setEnabled(bool(pane.traces))
+        m.addSeparator()
+        m.addAction("Add Plot Pane", self.add_pane)
+        if len(self.panes) > 1:
+            m.addAction("Delete This Pane", lambda: self.delete_pane(pane))
+        m.addSeparator()
+        grid = QAction("Toggle Grid", m, checkable=True, checked=self.show_grid)
+        grid.toggled.connect(self.set_grid)
+        m.addAction(grid)
+        m.addAction("Save Plot Settings", self.save_plot_settings.emit)
+        return m
+
     def context_menu(self, pane, global_pos):
         self.active = pane
         if self.mode is not None:          # right-click ends a mode, as in LTspice
@@ -705,20 +915,7 @@ class WaveformViewer(QWidget):
         if self.menu_provider is not None:
             self.menu_provider(global_pos)
             return
-        m = QMenu(self)
-        m.addAction("Add Traces", lambda: self.add_traces_dialog(pane))
-        m.addAction("Delete Traces", lambda: self._delete_all(pane))
-        m.addSeparator()
-        m.addAction("Add Plot Pane", self.add_pane)
-        if len(self.panes) > 1:
-            m.addAction("Delete this Pane", lambda: self.delete_pane(pane))
-        m.addSeparator()
-        m.addAction("Zoom to Fit", self.autorange)
-        m.addAction("Save Plot Settings", self.save_plot_settings.emit)
-        grid = QAction("Grid", m, checkable=True, checked=self.show_grid)
-        grid.toggled.connect(self.set_grid)
-        m.addAction(grid)
-        m.exec(global_pos)
+        self.build_context_menu(pane).exec(global_pos)
 
     # -- cursors
     def attach_cursor(self, trace, index):
@@ -753,7 +950,7 @@ class WaveformViewer(QWidget):
             return
         self.readout.show_values(self)
 
-    def trace_menu(self, pane, trace):
+    def trace_menu(self, pane, trace, global_pos=None):
         m = QMenu(self)
         m.addAction("Attach Cursor 1", lambda: self.attach_cursor(trace, 1))
         m.addAction("Attach Cursor 2", lambda: self.attach_cursor(trace, 2))
@@ -764,12 +961,31 @@ class WaveformViewer(QWidget):
         s = self._stats(trace)
         if s:
             u = unit_of(trace.expr)
-            m.addAction(f"Average: {fmt(s['avg'], u, 5)}   RMS: {fmt(s['rms'], u, 5)}").setEnabled(False)
-        m.exec(pane.labels.mapToGlobal(pane.labels.rect().bottomLeft()))
+            m.addSeparator()
+            summary = f"Average: {fmt(s['avg'], u, 5)}   RMS: {fmt(s['rms'], u, 5)}"
+            if s.get("duty") is not None:
+                summary += f"   Duty: {s['duty']:.1f}%"
+            m.addAction(summary).setEnabled(False)
+            m.addAction("Waveform Stats...", lambda: self.stats_box(pane, trace))
+            m.addAction("Copy Stats", lambda: self._copy_trace_stats(pane, trace, s))
+        pos = global_pos if global_pos is not None else QCursor.pos()
+        if pos.isNull():
+            pos = pane.labels.mapToGlobal(pane.labels.rect().bottomLeft())
+        m.exec(pos)
+
+    def _copy_trace_stats(self, pane, trace, stats=None):
+        s = stats if stats is not None else self._stats(trace)
+        if s is None:
+            return
+        text = format_stats_text(trace.expr, s, pane.bottom.unit, unit_of(trace.expr))
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        self.status.emit("Copied waveform stats to clipboard")
 
     def _stats(self, trace):
-        """Average and RMS over the interval shown in the trace's pane (zoom in to narrow it),
-        first .step run; None for AC data."""
+        """Average, RMS, Min, Max, Peak-to-Peak, and Delta over the interval shown in the
+        trace's pane (zoom in to narrow it), first .step run; None for AC data."""
         if self.is_ac:
             return None
         try:
@@ -788,12 +1004,23 @@ class WaveformViewer(QWidget):
         xs = np.r_[x0, x[inside], x1]
         ys = np.r_[np.interp(x0, x, y), y[inside], np.interp(x1, x, y)]
         T = x1 - x0
-        return {"x0": x0, "x1": x1, "avg": np.trapezoid(ys, xs) / T,
-                "rms": np.sqrt(np.trapezoid(ys * ys, xs) / T)}
+        ymin, ymax = float(np.min(ys)), float(np.max(ys))
+        duty = _duty_cycle(xs, ys) if self.analysis == "tran" else None
+        return {
+            "x0": float(x0),
+            "x1": float(x1),
+            "delta": float(T),
+            "avg": float(np.trapezoid(ys, xs) / T),
+            "rms": float(np.sqrt(np.trapezoid(ys * ys, xs) / T)),
+            "min": ymin,
+            "max": ymax,
+            "pp": ymax - ymin,
+            "duty": duty,
+        }
 
     def stats_box(self, pane, trace):
-        """LTspice's Ctrl+click on a trace label: a small box with the waveform's average and RMS
-        over the interval on screen."""
+        """LTspice's Ctrl+click on a trace label: a small box with the waveform's average, RMS,
+        peak values, and a Copy Stats button over the interval on screen."""
         from PySide6.QtWidgets import QFormLayout
         s = self._stats(trace)
         if s is None:
@@ -803,12 +1030,26 @@ class WaveformViewer(QWidget):
         dlg.setWindowTitle(f"Waveform: {trace.expr}")
         form = QFormLayout(dlg)
         xu, u = pane.bottom.unit, unit_of(trace.expr)
-        for label, text in (("Interval Start:", fmt(s["x0"], xu, 5)), ("Interval End:", fmt(s["x1"], xu, 5)),
-                            ("Average:", fmt(s["avg"], u, 5)), ("RMS:", fmt(s["rms"], u, 5))):
+        rows = [
+            ("Interval Start:", fmt(s["x0"], xu, 5)),
+            ("Interval End:", fmt(s["x1"], xu, 5)),
+            ("Delta:", fmt(s["delta"], xu, 5)),
+            ("Average:", fmt(s["avg"], u, 5)),
+            ("RMS:", fmt(s["rms"], u, 5)),
+            ("Min:", fmt(s["min"], u, 5)),
+            ("Max:", fmt(s["max"], u, 5)),
+            ("Peak-to-Peak:", fmt(s["pp"], u, 5)),
+        ]
+        if s.get("duty") is not None:
+            rows.append(("Duty Cycle:", f"{s['duty']:.2f}%"))
+        for label, text in rows:
             val = QLabel(text)
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)
             form.addRow(label, val)
         bb = QDialogButtonBox(QDialogButtonBox.Ok)
+        copy_btn = bb.addButton("Copy Stats", QDialogButtonBox.ActionRole)
+        copy_btn.setToolTip("Copy waveform statistics to clipboard")
+        copy_btn.clicked.connect(lambda: self._copy_trace_stats(pane, trace, s))
         bb.accepted.connect(dlg.accept)
         form.addRow(bb)
         dlg.setAttribute(Qt.WA_DeleteOnClose)
@@ -1339,11 +1580,15 @@ class WaveformViewer(QWidget):
     def apply_settings(self):
         """Settings > Waveforms changed: trace width, font, radians."""
         self.vectors.radians = _setting("waveform/radians")
+        self._style_hover_bar()
         for p in self.panes:
             for ax in (p.bottom, p.left, p.right):
                 if ax is not None:
                     ax.setStyle(tickFont=plot_font())
             p.labels.setFont(plot_font())
+            hpen = p._hover_pen()
+            p._hover_vline.setPen(hpen)
+            p._hover_hline.setPen(hpen)
             for t in p.traces:
                 for _, it in t.items:
                     if hasattr(it, "opts") and "pen" in it.opts:
@@ -1374,6 +1619,8 @@ class AddTracesDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(QLabel("Only list traces matching"))
         self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter traces (e.g. V(out), I(R1))...")
+        self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._filter)
         row.addWidget(self.filter)
         lay.addLayout(row)
@@ -1386,12 +1633,14 @@ class AddTracesDialog(QDialog):
         lay.addWidget(self.list, 1)
         lay.addWidget(QLabel("Expression(s) to add:"))
         self.expr = QLineEdit()
+        self.expr.setPlaceholderText("e.g. V(out)  or  V(out)-V(in)  or  V(out)*I(R1)")
         lay.addWidget(self.expr)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self.resize(420, 480)
+        self.filter.setFocus()
+        self.resize(440, 490)
 
     def _filter(self, text):
         t = text.lower()

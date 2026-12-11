@@ -75,14 +75,97 @@ def spiceinit(opts: RunOptions, run_index=0) -> str:
     return text + f"set rndseed={seed}\n"
 
 
-def keep_vector(name: str, opts: RunOptions) -> bool:
-    """Settings > Save Defaults, applied to ngspice's vector names after the run."""
+def _has_hier_sheet(name: str, dirs) -> bool:
+    """True if `name` has both <name>.asc and <name>.asy in the same directory in `dirs`."""
+    low = name.lower()
+    seen = set()
+    for d in dirs:
+        p = Path(d)
+        try:
+            key = p.resolve()
+        except OSError:
+            continue
+        if key in seen or not p.is_dir():
+            continue
+        seen.add(key)
+        found = set()
+        try:
+            for c in p.iterdir():
+                ext = c.suffix.lower()
+                if ext in (".asc", ".asy") and c.stem.lower() == low:
+                    found.add(ext)
+        except OSError:
+            continue
+        if ".asc" in found and ".asy" in found:
+            return True
+    return False
+
+
+def hierarchical_prefixes(text: str, search_dirs=()) -> frozenset[str]:
+    """Subcircuit instance prefixes ('x1', 'x1.x2', ...) belonging to hierarchical .asc sheets
+    in `text`. Their vectors are always kept even when Save Defaults hides subcircuits."""
+    if not search_dirs:
+        return frozenset()
+    top_calls = []
+    sub_calls = {}
+    cur_sub = None
+    for line in ltcompat.join_continuations(text)[1:]:
+        s = line.strip()
+        if not s or s.startswith("*"):
+            continue
+        tok = s.split()
+        head = tok[0].lower()
+        if head == ".subckt" and len(tok) >= 2:
+            cur_sub = tok[1].lower()
+            sub_calls.setdefault(cur_sub, [])
+        elif head == ".ends":
+            cur_sub = None
+        elif head.startswith("x") and len(tok) >= 3:
+            rest = [t for t in tok[1:] if "=" not in t and t.lower() != "params:"]
+            if rest:
+                call = (head, rest[-1].lower())
+                if cur_sub is None:
+                    top_calls.append(call)
+                else:
+                    sub_calls.setdefault(cur_sub, []).append(call)
+    hier_subckts = {name for name in sub_calls if _has_hier_sheet(name, search_dirs)}
+    if not hier_subckts:
+        return frozenset()
+    prefixes = set()
+
+    def walk(calls, prefix, stack):
+        for iname, sname in calls:
+            if sname not in hier_subckts or sname in stack:
+                continue
+            full = f"{prefix}.{iname}" if prefix else iname
+            prefixes.add(full)
+            walk(sub_calls.get(sname, ()), full, stack | {sname})
+
+    walk(top_calls, "", frozenset())
+    return frozenset(prefixes)
+
+
+def keep_vector(name: str, opts: RunOptions, hier_prefixes: frozenset[str] = frozenset()) -> bool:
+    """Settings > Save Defaults, applied to ngspice's vector names after the run.
+    Vectors belonging to hierarchical-sheet instances in `hier_prefixes` are always kept
+    even when `save_subckt_voltages` / `save_subckt_currents` are False (matching LTspice)."""
     n = name.lower()
-    if n.startswith("v(") and "." in n:                      # v(x1.n1): inside a subcircuit
+    if n.startswith("v(") and n.endswith(")") and "." in n:   # v(x1.n1): inside a subcircuit
+        inst_path = n[2:-1].rsplit(".", 1)[0]
+        if inst_path in hier_prefixes:
+            return True
         return opts.save_subckt_voltages
     if n.startswith("i("):
-        dev = n[2:].split("[")[0]
+        dev = n[2:].rstrip(")").split("[")[0]
         if "." in dev and not dev.startswith("v__isense"):   # i(@r.x1.r1[i]), i(v.x1.v1)
+            parts = dev.lstrip("@").split(".")
+            inst_path = ".".join(parts[1:-1]) if len(parts) >= 3 else ""
+            if inst_path in hier_prefixes:
+                if n.startswith("i(@") and not opts.save_currents:
+                    return False
+                if opts.no_terminal_currents and re.search(r"\[(ib|ie|is|ig)\]", n):
+                    return False
+                return True
             return opts.save_subckt_currents and opts.save_currents
         if n.startswith("i(@") and not opts.save_currents:
             return False
@@ -91,8 +174,8 @@ def keep_vector(name: str, opts: RunOptions) -> bool:
     return True
 
 
-def filter_vectors(plot: Plot, opts: RunOptions) -> Plot:
-    keep = [i for i, v in enumerate(plot.variables) if i == 0 or keep_vector(v.name, opts)]
+def filter_vectors(plot: Plot, opts: RunOptions, hier_prefixes: frozenset[str] = frozenset()) -> Plot:
+    keep = [i for i, v in enumerate(plot.variables) if i == 0 or keep_vector(v.name, opts, hier_prefixes)]
     if len(keep) == len(plot.variables) or plot.data is None:
         return plot
     plot.variables = [type(v)(k, v.name, v.kind) for k, v in enumerate(plot.variables[i] for i in keep)]
@@ -278,6 +361,7 @@ class Simulator:
         self.options = options or RunOptions()
         self.proc = None
         self.cancelled = False
+        self._hier_prefixes: frozenset[str] = frozenset()
 
     def cancel(self):
         self.cancelled = True
@@ -312,7 +396,7 @@ class Simulator:
         if self.proc.returncode and any(m in text.lower() for m in _OUT_OF_MEMORY):
             text += f"\nError: ngspice ran out of memory (limit {memory_limit() / 2**30:.1f} GB)\n"
         plots = read_raw(raw) if raw.exists() and raw.stat().st_size else []
-        return [filter_vectors(p, self.options) for p in plots], text, raw
+        return [filter_vectors(p, self.options, self._hier_prefixes) for p in plots], text, raw
 
     def _save_bias(self, plots, name, at_time):
         """.savebias <file> [time=t]: node voltages of the operating point (or of the first
@@ -357,6 +441,7 @@ class Simulator:
     def run(self) -> SimResult:
         res = SimResult()
         o = self.options
+        self._hier_prefixes = hierarchical_prefixes(self.netlist_text, self.search_dirs + [self.out_base.parent])
         tr = ltcompat.translate(self.netlist_text, self.search_dirs, default_devices=o.default_devices,
                                 default_libraries=o.default_libraries, save_currents=o.save_currents,
                                 user_dir=o.user_dir)
@@ -425,9 +510,9 @@ class Simulator:
                     res.measurements = measure.run_measures(parsed, res.plots, tr.params, res.meas_table)
                 if tr.savebias:
                     self._save_bias(res.plots, *tr.savebias)
-                raw_out = self.out_base.with_suffix(".raw")
+                raw_out = self.out_base.parent / (self.out_base.name + ".raw")
                 if len(runs) == 1:
                     raw_out.write_bytes(raw.read_bytes())
                 res.raw_path = raw_out
-        self.out_base.with_suffix(".log").write_text(res.log, errors="replace")
+        (self.out_base.parent / (self.out_base.name + ".log")).write_text(res.log, errors="replace")
         return res

@@ -413,17 +413,17 @@ def _varistor(name, n, params):
 
 # ---------------------------------------------------------------- G/E table()
 
-_TABLE = re.compile(r"(?i)^([eg]\S*)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+table\s*\((.*)\)\s*$")
+_TABLE = re.compile(r"(?i)^([eg]\S*)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+table\s*=?\s*\((.*)\)\s*$")
 
 
 def convert_table(line: str) -> str | None:
-    """LTspice 'G1 a b c d table(x1 y1 x2 y2)' -> ngspice TABLE syntax."""
+    """LTspice 'G1 a b c d table(x1 y1 x2 y2)' / 'table=(x1 y1, x2 y2)' -> ngspice TABLE syntax."""
     m = _TABLE.match(line.strip())
     if not m:
         return None
     name, a, b, c, d, body = m.groups()
-    vals = body.replace(",", " ").split()
-    if len(vals) % 2:
+    vals = body.replace(",", " ").replace("(", " ").replace(")", " ").split()
+    if not vals or len(vals) % 2:
         return None
     pairs = " ".join(f"({vals[i]},{vals[i + 1]})" for i in range(0, len(vals), 2))
     return f"{name} {a} {b} TABLE {{V({c},{d})}} = {pairs}"
@@ -473,7 +473,12 @@ _SW_EXT = ("vser", "ilimit", "level", "epsilon")
 def _model_params(body: str):
     """'SW(Ron=10 Roff=1Meg Vt=0)' -> {'ron': '10', ...}. LTspice also accepts commas between
     parameters ('D(Ron=1k, Roff=1T ...)' in LTC.lib's LT1012), so values stop at a comma."""
-    inner = body[body.find("(") + 1:body.rfind(")")] if "(" in body else body
+    if "(" in body:
+        start = body.find("(") + 1
+        end = body.rfind(")")
+        inner = body[start:end] if end > start else body[start:]
+    else:
+        inner = body
     inner = re.sub(r"\s*=\s*", "=", inner)
     out = {}
     for t in re.findall(r"(\w+)=(\{[^}]*\}|[^\s,]+)", inner):
@@ -586,14 +591,20 @@ def rewrite_vdmos(lines: list[str]) -> list[str]:
     lookup = scoped_models(lines, r"\s*\.model\s+(\S+)\s+vdmos\b")
     out = []
     for i, line in enumerate(lines):
-        m = re.match(r"(?i)(\s*\.model\s+\S+\s+vdmos)\s*\((.*)\)\s*$", line) or \
-            re.match(r"(?i)(\s*\.model\s+\S+\s+vdmos)\b(.*)$", line)
+        m = re.match(r"(?i)(\s*\.model\s+\S+\s+vdmos)\b(.*)$", line)
         if m:
-            # LTspice's VDMOS capacitances default to 0 (help: M. MOSFET); ngspice's don't
-            p = _model_params("(" + m.group(2) + ")")
+            # LTspice's VDMOS capacitances default to 0 (help: M. MOSFET); ngspice's don't.
+            # Also repair missing ')' (e.g. LTC7.lib LT6275), which causes ngspice to OOM.
+            raw = m.group(2).strip()
+            unbalanced = raw.count("(") != raw.count(")")
+            if raw.startswith("("):
+                raw = raw[1:]
+            if raw.endswith(")"):
+                raw = raw[:-1]
+            p = _model_params("(" + raw + ")")
             missing = [k for k in ("cgdmax", "cgdmin", "cgs", "cjo") if k not in p]
-            if missing:
-                body = (m.group(2).strip() + " " + " ".join(f"{k}=0" for k in missing)).strip()
+            if missing or unbalanced:
+                body = (raw.strip() + " " + " ".join(f"{k}=0" for k in missing)).strip()
                 line = f"{m.group(1)}({body})"
             out.append(line)
             continue

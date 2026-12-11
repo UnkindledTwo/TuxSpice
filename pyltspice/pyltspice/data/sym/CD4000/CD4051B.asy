@@ -1,0 +1,55 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -80 -144 80 144
+WINDOW 0 0 -160 Center 2
+WINDOW 3 0 160 Center 2
+SYMATTR Value CD4051B
+SYMATTR Prefix X
+SYMATTR SpiceModel CD4051B
+SYMATTR ModelFile tuxspice_logic_ext.lib
+SYMATTR Description CMOS 8-channel bilateral analog multiplexer/demultiplexer with inhibit (3-15 V). TuxSpice behavioural model.
+PIN -80 -112 LEFT 8
+PINATTR PinName COM
+PINATTR SpiceOrder 1
+PIN 80 -112 RIGHT 8
+PINATTR PinName X0
+PINATTR SpiceOrder 2
+PIN 80 -80 RIGHT 8
+PINATTR PinName X1
+PINATTR SpiceOrder 3
+PIN 80 -48 RIGHT 8
+PINATTR PinName X2
+PINATTR SpiceOrder 4
+PIN 80 -16 RIGHT 8
+PINATTR PinName X3
+PINATTR SpiceOrder 5
+PIN 80 16 RIGHT 8
+PINATTR PinName X4
+PINATTR SpiceOrder 6
+PIN 80 48 RIGHT 8
+PINATTR PinName X5
+PINATTR SpiceOrder 7
+PIN 80 80 RIGHT 8
+PINATTR PinName X6
+PINATTR SpiceOrder 8
+PIN 80 112 RIGHT 8
+PINATTR PinName X7
+PINATTR SpiceOrder 9
+PIN -80 -48 LEFT 8
+PINATTR PinName A
+PINATTR SpiceOrder 10
+PIN -80 -16 LEFT 8
+PINATTR PinName B
+PINATTR SpiceOrder 11
+PIN -80 16 LEFT 8
+PINATTR PinName C
+PINATTR SpiceOrder 12
+PIN -80 48 LEFT 8
+PINATTR PinName INH
+PINATTR SpiceOrder 13
+PIN -80 80 LEFT 8
+PINATTR PinName VDD
+PINATTR SpiceOrder 14
+PIN -80 112 LEFT 8
+PINATTR PinName VSS
+PINATTR SpiceOrder 15

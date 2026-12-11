@@ -1,0 +1,40 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -96 -80 96 80
+WINDOW 0 0 -96 Center 2
+WINDOW 3 0 96 Center 2
+SYMATTR Value MAX232
+SYMATTR Prefix X
+SYMATTR SpiceModel MAX232
+SYMATTR ModelFile tuxspice_robotistan_interface.lib
+SYMATTR Description Dual RS-232 driver/receiver (5 V supply, +/-9 V swing, inverting). TuxSpice model.
+PIN -96 -48 LEFT 8
+PINATTR PinName T1IN
+PINATTR SpiceOrder 1
+PIN -96 -16 LEFT 8
+PINATTR PinName T2IN
+PINATTR SpiceOrder 2
+PIN -96 16 LEFT 8
+PINATTR PinName R1OUT
+PINATTR SpiceOrder 3
+PIN -96 48 LEFT 8
+PINATTR PinName R2OUT
+PINATTR SpiceOrder 4
+PIN 96 -48 RIGHT 8
+PINATTR PinName T1OUT
+PINATTR SpiceOrder 5
+PIN 96 -16 RIGHT 8
+PINATTR PinName T2OUT
+PINATTR SpiceOrder 6
+PIN 96 16 RIGHT 8
+PINATTR PinName R1IN
+PINATTR SpiceOrder 7
+PIN 96 48 RIGHT 8
+PINATTR PinName R2IN
+PINATTR SpiceOrder 8
+PIN 0 -80 TOP 8
+PINATTR PinName VCC
+PINATTR SpiceOrder 9
+PIN 0 80 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 10

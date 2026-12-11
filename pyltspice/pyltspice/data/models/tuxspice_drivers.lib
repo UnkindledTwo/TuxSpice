@@ -1,0 +1,210 @@
+* TuxSpice power, motor, and MOSFET gate driver macro-models (ngspice-native).
+* Smooth, fast-converging behavioural & hybrid models:
+*   - Low-side Darlington sink drivers: ULN2003, ULN2803       (IN OUT COM GND)
+*   - High-side Darlington source driver: TD62783              (IN OUT VCC GND)
+*   - Full H-bridge motor drivers: L293D, L298N                (IN1 IN2 EN OUT1 OUT2 VS VSS GND)
+*   - High/low-side MOSFET gate driver: IR2110                 (HIN LIN SD VCC COM VB HO VS LO)
+*   - Half-bridge gate driver w/ dead-time: IR2104             (IN SD VCC COM VB HO VS LO)
+*   - High-speed 6A low-side gate driver: TC4420               (IN OUT VDD GND)
+* Self-contained with distinct internal helper names (TUX_DRV_*).
+
+* ---- Shared internal semiconductor models ----
+.model TUX_DRV_DCLAMP D(Is=1e-11 N=1.2 Rs=0.25 Cjo=20p Bv=60 Ibv=1m)
+.model TUX_DRV_NPN1 NPN(Is=1e-13 Bf=80 Vaf=80 Ikf=0.15 Rb=10 Rc=1.0 Cjc=10p Cje=20p Tf=40n)
+.model TUX_DRV_NPN2 NPN(Is=1e-13 Bf=80 Vaf=80 Ikf=0.60 Rb=2.0 Rc=1.1 Cjc=25p Cje=40p Tf=60n)
+
+* ---- ULN2003 / ULN2803: 500 mA Darlington sink driver channel with clamp diode ----
+* Pins: IN OUT COM GND
+* 2.7k input resistor (5V TTL/CMOS), Darlington sink (~500mA, Vcesat ~1V), OUT->COM clamp diode.
+.subckt TUX_DRV_ULN in out com gnd params: Rin=2.7k
+Rin in b1 {Rin}
+R1 b1 b2 7.2k
+R2 b2 gnd 3.0k
+Q1 out b1 b2 TUX_DRV_NPN1
+Q2 out b2 gnd TUX_DRV_NPN2
+Dclamp out com TUX_DRV_DCLAMP
+Roff out gnd 10Meg
+Rcom com gnd 100Meg
+.ends TUX_DRV_ULN
+
+.subckt ULN2003 in out com gnd
+X1 in out com gnd TUX_DRV_ULN Rin=2.7k
+.ends ULN2003
+
+.subckt ULN2803 in out com gnd
+X1 in out com gnd TUX_DRV_ULN Rin=2.7k
+.ends ULN2803
+
+* ---- TD62783: 500 mA high-side source driver channel ----
+* Pins: IN OUT VCC GND
+* Active-HIGH TTL/CMOS input, sources ~500mA from VCC to OUT (Vsat ~1.5V), GND->OUT clamp diode.
+.subckt TD62783 in out vcc gnd
+Rin in gnd 15k
+Ben en_i 0 V=0.5*(1+tanh((V(in,gnd)-1.4)/0.15))*0.5*(1+tanh((V(vcc,gnd)-3.0)/0.4))
+Ren en_i en 1k
+Cen en 0 50p
+* Smooth available headroom above ~1.4V Darlington drop
+Bavail avail 0 V=0.5*((V(vcc,out)-1.4)+sqrt((V(vcc,out)-1.4)**2+0.01))
+Bsrc vcc out I=V(en)*0.55*tanh(V(avail)/(0.8*0.55))
+Dclamp gnd out TUX_DRV_DCLAMP
+Roff vcc out 10Meg
+Rpd out gnd 10Meg
+Biq vcc gnd I=1.0m*V(en)+10u*0.5*(1+tanh((V(vcc,gnd)-2.0)/0.4))
+.ends TD62783
+
+* ---- Full H-bridge motor driver core (L293D / L298N) ----
+* Pins: IN1 IN2 EN OUT1 OUT2 VS VSS GND
+* Active-HIGH EN (Hi-Z when EN LOW), bipolar output drops VsatH/VsatL, internal clamp diodes.
+.subckt TUX_DRV_HBRIDGE in1 in2 en out1 out2 vs vss gnd params: Ilim=0.8 VsatH=1.2 VsatL=1.2
++ Ron=0.5 tau=100n Iq_vss=15m Iq_vs=2m
+* Input pull-downs prevent floating-node issues
+Rin1 in1 gnd 100k
+Rin2 in2 gnd 100k
+Ren  en  gnd 100k
+* Logic supply OK & normalized logic inputs (TTL threshold ~1.5V)
+Bvok vok 0 V=0.5*(1+tanh((V(vss,gnd)-3.5)/0.3))
+Ben  en_s  0 V=V(vok)*0.5*(1+tanh((V(en,gnd)-1.5)/0.15))
+Bin1 in1_s 0 V=0.5*(1+tanh((V(in1,gnd)-1.5)/0.15))
+Bin2 in2_s 0 V=0.5*(1+tanh((V(in2,gnd)-1.5)/0.15))
+* Half-bridge 1 smooth gate drives
+Bhs1_d hs1_d 0 V=V(en_s)*V(in1_s)
+Rhs1 hs1_d hs1 1k
+Chs1 hs1 0 {tau/1k}
+Bls1_d ls1_d 0 V=V(en_s)*(1-V(in1_s))
+Rls1 ls1_d ls1 1k
+Cls1 ls1 0 {tau/1k}
+* Half-bridge 1 power stage
+Bvhs1 vhs1 0 V=0.5*((V(vs,out1)-{VsatH})+sqrt((V(vs,out1)-{VsatH})**2+0.005))
+Bvls1 vls1 0 V=0.5*((V(out1,gnd)-{VsatL})+sqrt((V(out1,gnd)-{VsatL})**2+0.005))
+Bhs1 vs out1 I=V(hs1)*{Ilim}*tanh(V(vhs1)/({Ron}*{Ilim}))
+Bls1 out1 gnd I=V(ls1)*{Ilim}*tanh(V(vls1)/({Ron}*{Ilim}))
+Dh1 out1 vs TUX_DRV_DCLAMP
+Dl1 gnd out1 TUX_DRV_DCLAMP
+Roff1 out1 gnd 10Meg
+* Half-bridge 2 smooth gate drives
+Bhs2_d hs2_d 0 V=V(en_s)*V(in2_s)
+Rhs2 hs2_d hs2 1k
+Chs2 hs2 0 {tau/1k}
+Bls2_d ls2_d 0 V=V(en_s)*(1-V(in2_s))
+Rls2 ls2_d ls2 1k
+Cls2 ls2 0 {tau/1k}
+* Half-bridge 2 power stage
+Bvhs2 vhs2 0 V=0.5*((V(vs,out2)-{VsatH})+sqrt((V(vs,out2)-{VsatH})**2+0.005))
+Bvls2 vls2 0 V=0.5*((V(out2,gnd)-{VsatL})+sqrt((V(out2,gnd)-{VsatL})**2+0.005))
+Bhs2 vs out2 I=V(hs2)*{Ilim}*tanh(V(vhs2)/({Ron}*{Ilim}))
+Bls2 out2 gnd I=V(ls2)*{Ilim}*tanh(V(vls2)/({Ron}*{Ilim}))
+Dh2 out2 vs TUX_DRV_DCLAMP
+Dl2 gnd out2 TUX_DRV_DCLAMP
+Roff2 out2 gnd 10Meg
+* Quiescent currents
+Biq_vss vss gnd I={Iq_vss}*V(vok)
+Biq_vs  vs  gnd I={Iq_vs}*0.5*(1+tanh((V(vs,gnd)-2.0)/0.5))
+.ends TUX_DRV_HBRIDGE
+
+.subckt L293D in1 in2 en out1 out2 vs vss gnd
+X1 in1 in2 en out1 out2 vs vss gnd TUX_DRV_HBRIDGE Ilim=0.8 VsatH=1.2 VsatL=1.2 Ron=0.5 tau=100n Iq_vss=16m Iq_vs=2m
+.ends L293D
+
+.subckt L298N in1 in2 en out1 out2 vs vss gnd
+X1 in1 in2 en out1 out2 vs vss gnd TUX_DRV_HBRIDGE Ilim=2.5 VsatH=1.3 VsatL=1.2 Ron=0.35 tau=120n Iq_vss=24m Iq_vs=5m
+.ends L298N
+
+* ---- IR2110: High and Low Side MOSFET Gate Driver (~2A) ----
+* Pins: HIN LIN SD VCC COM VB HO VS LO
+* Non-inverting HIN->HO (floating VB/VS) and LIN->LO (VCC/COM), active-HIGH SD shutdown.
+.subckt IR2110 hin lin sd vcc com vb ho vs lo
+Rhin hin com 100k
+Rlin lin com 100k
+Rsd  sd  com 100k
+* Undervoltage lockouts (~8.5V on VCC-COM and VB-VS)
+Buvcc uvcc 0 V=0.5*(1+tanh((V(vcc,com)-8.5)/0.3))
+Buvbs uvbs 0 V=0.5*(1+tanh((V(vb,vs)-8.5)/0.3))
+* Inputs (TTL/CMOS threshold ~1.8V, SD active-HIGH)
+Bhin hin_s 0 V=0.5*(1+tanh((V(hin,com)-1.8)/0.15))
+Blin lin_s 0 V=0.5*(1+tanh((V(lin,com)-1.8)/0.15))
+Bsd  sd_s  0 V=0.5*(1+tanh((V(sd,com)-1.8)/0.15))
+* Propagation delay (~100ns)
+Bh_d h_d 0 V=V(uvcc)*V(uvbs)*(1-V(sd_s))*V(hin_s)
+Rh_d h_d h_en 1k
+Ch_d h_en 0 100p
+Bl_d l_d 0 V=V(uvcc)*(1-V(sd_s))*V(lin_s)
+Rl_d l_d l_en 1k
+Cl_d l_en 0 100p
+* High-side push-pull stage (strictly between VB, HO, VS - preserves floating bootstrap)
+Bvh_src vh_src 0 V=0.5*(V(vb,ho)+sqrt(V(vb,ho)**2+1e-6))
+Bvh_snk vh_snk 0 V=0.5*(V(ho,vs)+sqrt(V(ho,vs)**2+1e-6))
+Bho_src vb ho I=V(h_en)*2.0*tanh(V(vh_src)/(5.0*2.0))
+Bho_snk ho vs I=(1-V(h_en))*2.0*tanh(V(vh_snk)/(5.0*2.0))
+* Low-side push-pull stage (between VCC, LO, COM)
+Bvl_src vl_src 0 V=0.5*(V(vcc,lo)+sqrt(V(vcc,lo)**2+1e-6))
+Bvl_snk vl_snk 0 V=0.5*(V(lo,com)+sqrt(V(lo,com)**2+1e-6))
+Blo_src vcc lo I=V(l_en)*2.0*tanh(V(vl_src)/(5.0*2.0))
+Blo_snk lo com I=(1-V(l_en))*2.0*tanh(V(vl_snk)/(5.0*2.0))
+* Quiescent currents and bleed paths
+Biq_cc vcc com I=150u*V(uvcc)
+Biq_bs vb  vs  I=50u*V(uvbs)
+Rbs vb vs 10Meg
+Rho ho vs 10Meg
+Rlo lo com 10Meg
+.ends IR2110
+
+* ---- IR2104: Half-Bridge MOSFET Gate Driver with ~520 ns built-in dead-time ----
+* Pins: IN SD VCC COM VB HO VS LO
+* Single IN (IN=H -> HO=H, LO=L; IN=L -> HO=L, LO=H), active-LOW /SD shutdown.
+.subckt IR2104 in sd vcc com vb ho vs lo
+Rin in com 100k
+Rsd sd com 100k
+* Undervoltage lockouts (~8.5V on VCC-COM and VB-VS)
+Buvcc uvcc 0 V=0.5*(1+tanh((V(vcc,com)-8.5)/0.3))
+Buvbs uvbs 0 V=0.5*(1+tanh((V(vb,vs)-8.5)/0.3))
+* IN (threshold ~1.8V) and active-LOW /SD (enabled when V(sd,com) > 1.8V)
+Bin  in_s 0 V=0.5*(1+tanh((V(in,com)-1.8)/0.15))
+Bsdb sdb  0 V=0.5*(1+tanh((V(sd,com)-1.8)/0.15))
+* Requested high/low states
+Bhreq hreq 0 V=V(uvcc)*V(uvbs)*V(sdb)*V(in_s)
+Blreq lreq 0 V=V(uvcc)*V(sdb)*(1-V(in_s))
+* Asymmetric RC dead-time generators: fast turn-off (~50ns), delayed turn-on (~570ns) -> ~520ns dead-time
+Bdt_h 0 h_dly I=0.5*((V(hreq)-V(h_dly))+sqrt((V(hreq)-V(h_dly))**2+1e-6))/820
++ +0.5*((V(hreq)-V(h_dly))-sqrt((V(hreq)-V(h_dly))**2+1e-6))/70
+Cdt_h h_dly 0 1n
+Rdt_h h_dly 0 100Meg
+Bh_en h_en 0 V=0.5*(1+tanh((V(h_dly)-0.5)/0.02))
+Bdt_l 0 l_dly I=0.5*((V(lreq)-V(l_dly))+sqrt((V(lreq)-V(l_dly))**2+1e-6))/820
++ +0.5*((V(lreq)-V(l_dly))-sqrt((V(lreq)-V(l_dly))**2+1e-6))/70
+Cdt_l l_dly 0 1n
+Rdt_l l_dly 0 100Meg
+Bl_en l_en 0 V=0.5*(1+tanh((V(l_dly)-0.5)/0.02))
+* High-side push-pull stage (VB / HO / VS, ~0.25A src / ~0.5A snk)
+Bvh_src vh_src 0 V=0.5*(V(vb,ho)+sqrt(V(vb,ho)**2+1e-6))
+Bvh_snk vh_snk 0 V=0.5*(V(ho,vs)+sqrt(V(ho,vs)**2+1e-6))
+Bho_src vb ho I=V(h_en)*0.30*tanh(V(vh_src)/(20.0*0.30))
+Bho_snk ho vs I=(1-V(h_en))*0.60*tanh(V(vh_snk)/(12.0*0.60))
+* Low-side push-pull stage (VCC / LO / COM)
+Bvl_src vl_src 0 V=0.5*(V(vcc,lo)+sqrt(V(vcc,lo)**2+1e-6))
+Bvl_snk vl_snk 0 V=0.5*(V(lo,com)+sqrt(V(lo,com)**2+1e-6))
+Blo_src vcc lo I=V(l_en)*0.30*tanh(V(vl_src)/(20.0*0.30))
+Blo_snk lo com I=(1-V(l_en))*0.60*tanh(V(vl_snk)/(12.0*0.60))
+* Quiescent currents and bleed paths
+Biq_cc vcc com I=150u*V(uvcc)
+Biq_bs vb  vs  I=50u*V(uvbs)
+Rbs vb vs 10Meg
+Rho ho vs 10Meg
+Rlo lo com 10Meg
+.ends IR2104
+
+* ---- TC4420: 6A High-Speed Non-Inverting Low-Side MOSFET Gate Driver ----
+* Pins: IN OUT VDD GND
+* 4.5-18V supply, ~2.5 Ohm output resistance, 6A peak drive.
+.subckt TC4420 in out vdd gnd
+Rin in gnd 100k
+Bsw sw_d 0 V=0.5*(1+tanh((V(in,gnd)-1.5)/0.12))*0.5*(1+tanh((V(vdd,gnd)-3.8)/0.3))
+Rsw sw_d sw 1k
+Csw sw 0 35p
+Bswf swf 0 V=0.5*(1+tanh((V(sw)-0.5)/0.05))
+Bvsrc vsrc 0 V=0.5*(V(vdd,out)+sqrt(V(vdd,out)**2+1e-6))
+Bvsnk vsnk 0 V=0.5*(V(out,gnd)+sqrt(V(out,gnd)**2+1e-6))
+Bsrc vdd out I=V(swf)*6.0*tanh(V(vsrc)/(2.5*6.0))
+Bsnk out gnd I=(1-V(swf))*6.0*tanh(V(vsnk)/(2.5*6.0))
+Biq vdd gnd I=0.5m*0.5*(1+tanh((V(vdd,gnd)-3.0)/0.5))
+Rbleed out gnd 10Meg
+.ends TC4420

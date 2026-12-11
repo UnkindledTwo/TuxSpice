@@ -3,19 +3,69 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox, QVBoxLayout, QWidget
+from shiboken6 import isValid
 
 from ..model import asc
 from ..model.asy import WINDOW_ATTR
 from ..model.geometry import TextFrame, apply, orient_matrix
-from ..model.netlist import symbol_pins
+from ..model.netlist import child_sheet, spice_name, symbol_pins
 from . import dialogs, tools
 from .document import SchematicDocument
 from .render import text_bounds
 from .schematic_view import SchematicView
 
 
+_FALLBACK_DESCRIPTIONS = {
+    "res": "Resistor",
+    "res2": "Resistor",
+    "cap": "Capacitor",
+    "polcap": "Polarized Capacitor",
+    "ind": "Inductor",
+    "ind2": "Inductor",
+    "voltage": "Independent Voltage Source",
+    "current": "Independent Current Source",
+    "diode": "Diode",
+    "led": "Light Emitting Diode",
+    "zener": "Zener Diode",
+    "schottky": "Schottky Diode",
+    "varactor": "Varactor Diode",
+    "npn": "NPN Bipolar Transistor",
+    "npn2": "NPN Bipolar Transistor",
+    "npn3": "NPN Bipolar Transistor",
+    "npn4": "NPN Bipolar Transistor",
+    "pnp": "PNP Bipolar Transistor",
+    "pnp2": "PNP Bipolar Transistor",
+    "pnp3": "PNP Bipolar Transistor",
+    "pnp4": "PNP Bipolar Transistor",
+    "nmos": "N-Channel MOSFET",
+    "nmos4": "N-Channel MOSFET (4-Terminal)",
+    "pmos": "P-Channel MOSFET",
+    "pmos4": "P-Channel MOSFET (4-Terminal)",
+    "njf": "N-Channel JFET",
+    "pjf": "P-Channel JFET",
+    "mesfet": "MESFET Transistor",
+    "sw": "Voltage-Controlled Switch",
+    "csw": "Current-Controlled Switch",
+    "bv": "Behavioral Voltage Source",
+    "bi": "Behavioral Current Source",
+    "bi2": "Behavioral Current Source",
+    "e": "Voltage-Controlled Voltage Source",
+    "e2": "Voltage-Controlled Voltage Source",
+    "g": "Voltage-Controlled Current Source",
+    "g2": "Voltage-Controlled Current Source",
+    "f": "Current-Controlled Current Source",
+    "h": "Current-Controlled Voltage Source",
+    "tline": "Lossless Transmission Line",
+    "ltline": "Lossy Transmission Line",
+    "opamp": "Ideal Operational Amplifier",
+    "opamp2": "Operational Amplifier",
+}
+
+
 class SchematicWindow(QWidget):
     status = Signal(str)
+    hover_changed = Signal(str)
+    coords_changed = Signal(str)
     probed = Signal(str)          # expression to plot
     title_changed = Signal()
     mode_changed = Signal()       # editing mode or carry state changed (Rotate/Mirror enabling)
@@ -37,18 +87,30 @@ class SchematicWindow(QWidget):
         self.tool = None
         self.sim_plot = None          # rawfile.Plot of the last run
         self.probe_ref = None         # View > Set Probe Reference: voltages are probed against it
+        self.hier_root = None         # top-level SchematicWindow owning the simulation
+        self.hier_path = ()           # SPICE instance path from hier_root, e.g. ("X1", "X2")
+        self.hier_port_map = {}       # local net name (lower) -> resolved net in hier_root's sim
+        self._hier_root_hooked = None
         self._pick_ref = False
+        self._last_hover = ""
         self.set_tool(None)
         doc.changed.connect(self.title_changed)
+        doc.scene.changed_model.connect(lambda: self.set_hover(""))
         doc.undo.cleanChanged.connect(lambda _: self.title_changed.emit())
         self.view.mouse_moved.connect(self._mouse_moved)
+        self.view.mouse_left.connect(lambda: self.set_hover(""))
+        self.view.zoom_changed.connect(self._zoom_changed)
         self.view.files_dropped.connect(lambda files: main.open_dropped(files, self))
+        self._last_xy = (0, 0)
         self.setAttribute(Qt.WA_DeleteOnClose)
 
     # -- window identity
     @property
     def title(self):
-        return self.doc.title + ("*" if self.doc.modified else "")
+        base = self.doc.title + ("*" if self.doc.modified else "")
+        if self.hier_path:
+            return f"{base} ({':'.join(self.hier_path)})"
+        return base
 
     # LTspice opens an empty sheet zoomed so a resistor is about 190 px tall
     NEW_SHEET_SCALE = 2.3
@@ -63,13 +125,60 @@ class SchematicWindow(QWidget):
                 self.view.resetTransform()
                 self.view.scale(self.NEW_SHEET_SCALE, self.NEW_SHEET_SCALE)
                 self.view.centerOn(0, 0)
+            self._emit_coords()
+
+    def _emit_coords(self):
+        x, y = self._last_xy
+        pct = round(self.view.transform().m11() * 100)
+        self.coords_changed.emit(f"X: {x}  Y: {y}  |  {pct}%")
+
+    def _zoom_changed(self, _scale):
+        self._emit_coords()
 
     def _mouse_moved(self, x, y):
+        sp = self.view.snap(QPointF(x, y))
+        self._last_xy = (int(sp.x()), int(sp.y()))
+        self._emit_coords()
         if self.tool and self.tool.status:
             self.status.emit(self.tool.status)
 
+    def set_hover(self, text: str):
+        if text != self._last_hover:
+            self._last_hover = text
+            self.hover_changed.emit(text)
+
+    def component_hover_text(self, inst: asc.SymbolInst) -> str:
+        """Concise flavor text for a hovered component: 'Ref · Value — Description'."""
+        sym = self.doc.lib.get(inst.symbol, self.doc.local_dirs)
+        base = inst.symbol.replace("\\\\", "/").replace("\\", "/").rsplit("/", 1)[-1]
+        ref = inst.name.strip()
+        val = (
+            inst.attrs.get("Value")
+            or (sym.attrs.get("Value") if sym else "")
+            or inst.attrs.get("Value2")
+            or (sym.attrs.get("Value2") if sym else "")
+            or base
+        )
+        val = " ".join(str(val).split())
+        if ref and val and val != ref:
+            header = f"{ref} · {val}"
+        else:
+            header = ref or val or base
+        desc = (
+            inst.attrs.get("Description")
+            or (sym.attrs.get("Description") if sym else "")
+            or ""
+        )
+        desc = " ".join(str(desc).split())
+        if not desc:
+            desc = _FALLBACK_DESCRIPTIONS.get(base.lower(), "")
+        if not desc and sym is not None and sym.symbol_type.upper() == "BLOCK":
+            desc = "Hierarchical Subcircuit Block"
+        return f"{header} — {desc}" if desc else header
+
     # -- modes
     def set_tool(self, tool):
+        self.set_hover("")
         if self.tool is not None:
             self.tool.deactivate()
         self.tool = tool or tools.IdleTool(self)
@@ -162,7 +271,7 @@ class SchematicWindow(QWidget):
         self.set_tool(tools.PlaceTool(self, factory, repeat=True, label=label))
 
     def place_ground(self):
-        self.set_tool(tools.PlaceTool(self, lambda: [asc.Flag(0, 0, "0")], label="Place GND"))
+        self.set_tool(tools.LabelPlaceTool(self, lambda: [asc.Flag(0, 0, "0")], repeat=True, label="Place GND"))
 
     def place_data_flag(self):
         self.set_tool(tools.PlaceTool(self, lambda: [asc.DataFlag(0, 0, '""')], repeat=True,
@@ -175,8 +284,21 @@ class SchematicWindow(QWidget):
             return
         proto = asc.Flag(0, 0, "N")
         dlg.apply_to(proto)
-        self.set_tool(tools.PlaceTool(self, lambda: [asc.Flag(0, 0, proto.name, proto.iopin)],
-                                      repeat=False, label="Label Net"))
+        self.set_tool(tools.LabelPlaceTool(self, lambda: [asc.Flag(0, 0, proto.name, proto.iopin)],
+                                           repeat=True, label="Label Net"))
+
+    def place_label_at(self, pos: QPointF):
+        """Prompt for a net name and attach it directly to the wire/pin nearest `pos`."""
+        snapped, _ = self.view.snap_net(pos)
+        dlg = dialogs.NetLabelDialog(self)
+        dlg.set_names([f.name for f in self.doc.sch.flags if f.name != "0"])
+        if dlg.exec() != QDialog.Accepted:
+            return
+        flag = asc.Flag(int(snapped.x()), int(snapped.y()), "N")
+        dlg.apply_to(flag)
+        self.doc.begin()
+        self.doc.sch.items.append(flag)
+        self.doc.commit("Label Net")
 
     def place_text(self, directive=False):
         dlg = dialogs.TextDialog(self, directive=directive)
@@ -217,7 +339,8 @@ class SchematicWindow(QWidget):
                 dlg.apply_to(obj)
                 self.doc.commit("Edit Label")
         elif isinstance(obj, asc.Wire):
-            self.context_menu(self.cursor().pos())
+            extra = [("Label Net Here...", lambda p=at: self.place_label_at(p))] if at is not None else None
+            self.context_menu(self.cursor().pos(), extra_top=extra)
 
     def _attr_window_at(self, inst, sym, at):
         """Which displayed attribute (Value, InstName...) lies under the mouse."""
@@ -292,19 +415,113 @@ class SchematicWindow(QWidget):
         else:
             self.doc.abort()
 
-    def context_menu(self, global_pos):
-        """Right-click on empty paper: LTspice's schematic menu (see ui/menus.py)."""
-        self.main.context_menu("schematic", global_pos)
+    def context_menu(self, global_pos, extra_top=None):
+        """Right-click on empty paper (or wire): LTspice's schematic menu (see ui/menus.py)."""
+        self.main.context_menu("schematic", global_pos, extra_top=extra_top)
 
     # -- hierarchy
+    def set_hier_context(self, root, hier_path, port_nets=None):
+        """Attach this sheet to a parent simulation for cross-probing inside a block instance."""
+        port_nets = port_nets or {}
+        port_map = {}
+        conn = self.doc.scene.conn
+        for f in self.doc.sch.flags:
+            if f.name != "0" and f.name.lower() in port_nets:
+                target = port_nets[f.name.lower()]
+                port_map[f.name.lower()] = target
+                if conn is not None:
+                    cnet = conn.net_at(f.x, f.y)
+                    if cnet and cnet != "0":
+                        port_map[cnet.lower()] = target
+        self.hier_root = root
+        self.hier_path = tuple(hier_path)
+        self.hier_port_map = port_map
+        self.sim_plot = root.sim_plot if (root is not None and isValid(root)) else None
+        self._op_vectors_for = None
+        if root is not None and isValid(root) and root.doc.scene.op_values:
+            self.sync_op_values(root.doc.scene.op_values)
+        elif self.doc.scene.op_values:
+            self.doc.scene.op_values = {}
+            self.doc.scene.rebuild()
+        if root is not None and isValid(root) and self._hier_root_hooked is not root:
+            self._hier_root_hooked = root
+            root.destroyed.connect(lambda *_, w=self: isValid(w) and w.clear_hier_context())
+        self.title_changed.emit()
+
+    def clear_hier_context(self):
+        """Detach from a closed parent schematic so this sheet acts standalone again."""
+        self.hier_root = None
+        self.hier_path = ()
+        self.hier_port_map = {}
+        self._hier_root_hooked = None
+        self.sim_plot = None
+        self._op_vectors_for = None
+        if not isValid(self) or not isValid(self.doc.scene) or not isValid(self.doc.undo):
+            return
+        if self.doc.scene.op_values:
+            self.doc.scene.op_values = {}
+            self.doc.scene.rebuild()
+        self.title_changed.emit()
+
+    def sync_op_values(self, root_values: dict):
+        """Populate local .op values from the root simulation (for hover hints and DataFlags)."""
+        merged = dict(root_values)
+        conn = self.doc.scene.conn
+        if conn is not None:
+            for net in set(conn.net_of_point.values()):
+                if not net or net == "0":
+                    continue
+                resolved = self.resolve_net(net)
+                if resolved == "0":
+                    merged[f"v({net})".lower()] = 0.0
+                elif resolved:
+                    val = root_values.get(f"v({resolved})".lower())
+                    if val is not None:
+                        merged[f"v({net})".lower()] = val
+        self.doc.scene.op_values = merged
+        self.doc.scene.rebuild()
+
+    def resolve_net(self, net: str | None) -> str | None:
+        """Map a local net name on this sheet to its vector name in the root simulation."""
+        if not net or net == "0" or not self.hier_path:
+            return net
+        mapped = self.hier_port_map.get(net.lower())
+        if mapped is not None:
+            return mapped
+        if net.upper().startswith("$G_"):
+            return net
+        return ":".join(p.lower() for p in self.hier_path) + ":" + net
+
+    def _resolve_device(self, prefix: str, name: str) -> str:
+        """Map a local device name to ngspice's flattened subcircuit device name (lt_name form)."""
+        if not self.hier_path:
+            return name
+        return f"{prefix}:{':'.join(p.upper() for p in self.hier_path)}:{name}"
+
     def descend(self, inst):
-        """Open the schematic behind a hierarchical block (same name .asc)."""
-        name = inst.symbol.replace("\\\\", "/").replace("\\", "/").split("/")[-1]
-        for d in self.doc.local_dirs:
-            p = Path(d) / f"{name}.asc"
-            if p.exists():
-                self.main.open_file(p)
-                return
+        """Open the schematic behind a hierarchical block (same name .asc), attaching the
+        parent simulation context for cross-probing."""
+        sym = self.doc.lib.get(inst.symbol, self.doc.local_dirs)
+        p = child_sheet(inst, sym, self.doc.local_dirs)
+        if p is None:
+            name = inst.symbol.replace("\\\\", "/").replace("\\", "/").split("/")[-1]
+            for d in self.doc.local_dirs:
+                cand = Path(d) / f"{name}.asc"
+                if cand.exists():
+                    p = cand
+                    break
+        if p is None:
+            return
+        iname = spice_name(inst, sym)
+        child_path = self.hier_path + (iname,)
+        port_nets = {}
+        if sym is not None and self.doc.scene.conn is not None:
+            for pr in symbol_pins(inst, sym):
+                pnet = self.doc.scene.conn.net_at(*pr.point)
+                if pnet is not None:
+                    port_nets[pr.pin.name.lower()] = self.resolve_net(pnet)
+        root = self.hier_root if (self.hier_root is not None and isValid(self.hier_root)) else self
+        self.main.descend_schematic(p, root, child_path, port_nets)
 
     # -- probing
     def probe_active(self):
@@ -376,16 +593,25 @@ class SchematicWindow(QWidget):
             name = sym_hit.name.upper()
             if name and name[0] != prefix:
                 name = prefix + name
+            dev = self._resolve_device(prefix, name)
             if prefix == "Q":
-                expr = f"Ic({name})"
+                expr = f"Ic({dev})"
             elif prefix in "MJ":
-                expr = f"Id({name})"
+                expr = f"Id({dev})"
             elif prefix in "RCLVIDBEFGH":
-                expr = f"I({name})"
+                expr = f"I({dev})"
             if alt and expr and sym is not None and len(sym.pins) == 2:
                 pins = symbol_pins(sym_hit, sym)
-                n = [self.doc.scene.conn.net_at(*p.point) for p in sorted(pins, key=lambda p: p.pin.order)]
-                expr = f"V({n[0]},{n[1]})*{expr}" if n[1] != "0" else f"V({n[0]})*{expr}"
+                n = [self.resolve_net(self.doc.scene.conn.net_at(*p.point))
+                     for p in sorted(pins, key=lambda p: p.pin.order)]
+                if n[0] == "0" and n[1] == "0":
+                    expr = None
+                elif n[0] == "0" and n[1]:
+                    expr = f"-V({n[1]})*{expr}"
+                elif n[1] == "0" and n[0]:
+                    expr = f"V({n[0]})*{expr}"
+                elif n[0] and n[1]:
+                    expr = f"V({n[0]},{n[1]})*{expr}"
         else:
             p = self.view.snap(pos)
             net = self.doc.scene.conn.net_at(int(p.x()), int(p.y()))
@@ -397,6 +623,7 @@ class SchematicWindow(QWidget):
                         net = self.doc.scene.conn.net_at(o.x, o.y)
                     if net:
                         break
+            net = self.resolve_net(net)
             if net and net != "0":
                 expr = f"V({net})"
                 if self.probe_ref and self.probe_ref.lower() != net.lower():

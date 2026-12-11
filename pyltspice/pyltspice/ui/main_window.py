@@ -4,11 +4,12 @@ from pathlib import Path
 
 import numpy as np
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, Signal
 from shiboken6 import isValid
-from PySide6.QtGui import QAction, QImage, QKeySequence, QPainter
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-                               QMainWindow, QMdiArea, QMessageBox, QPlainTextEdit, QTabBar,
+from PySide6.QtGui import QAction, QFont, QImage, QKeySequence, QPainter
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
+                               QInputDialog, QLabel, QMainWindow, QMdiArea, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QTabBar,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import config
@@ -94,9 +95,173 @@ class TextWindow(QPlainTextEdit):
         self.setAttribute(Qt.WA_DeleteOnClose)
 
 
+class SimBanner(QFrame):
+    """Non-intrusive, dismissible simulation feedback strip (clones, warnings, errors)."""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self._kind = "info"
+        self.setFrameShape(QFrame.NoFrame)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 4, 8, 4)
+        lay.setSpacing(8)
+        self.badge = QLabel()
+        self.badge.setStyleSheet("font-weight: bold;")
+        self.msg = QLabel()
+        self.msg.setWordWrap(True)
+        lay.addWidget(self.badge)
+        lay.addWidget(self.msg, 1)
+        self.problems_btn = QPushButton("Problems")
+        self.problems_btn.setFlat(True)
+        self.problems_btn.setCursor(Qt.PointingHandCursor)
+        self.problems_btn.clicked.connect(self._open_problems)
+        lay.addWidget(self.problems_btn)
+        self.log_btn = QPushButton("View Log")
+        self.log_btn.setFlat(True)
+        self.log_btn.setCursor(Qt.PointingHandCursor)
+        self.log_btn.clicked.connect(main.show_log)
+        lay.addWidget(self.log_btn)
+        self.close_btn = QPushButton("×")
+        self.close_btn.setFlat(True)
+        self.close_btn.setFixedWidth(24)
+        self.close_btn.setToolTip("Dismiss")
+        self.close_btn.setCursor(Qt.PointingHandCursor)
+        self.close_btn.clicked.connect(self.hide)
+        lay.addWidget(self.close_btn)
+        self.hide()
+
+    def _open_problems(self):
+        self.main.problems.show()
+        self.main.problems.raise_()
+
+    def show_message(self, kind: str, badge: str, text: str, show_problems: bool = False):
+        self._kind = kind
+        self.badge.setText(badge)
+        self.msg.setText(text)
+        self.problems_btn.setVisible(show_problems)
+        self.refresh_style()
+        self.show()
+
+    def refresh_style(self):
+        from .appearance import is_dark
+        dark = is_dark()
+        styles = {
+            "info": ("#17313d", "#2c6b84", "#d8f1fa", "#5ec4e8") if dark else
+                    ("#e6f4fa", "#86c5df", "#0f3a4a", "#0d6e8f"),
+            "warning": ("#3a2e14", "#8a6820", "#fcebc2", "#f5b83d") if dark else
+                       ("#fff6db", "#e0b84c", "#4d3800", "#9a6b00"),
+            "error": ("#3e1b1b", "#9e3b3b", "#ffd8d6", "#ff7b72") if dark else
+                     ("#fdecea", "#e08585", "#5c1414", "#b71c1c"),
+        }
+        bg, border, fg, accent = styles.get(self._kind, styles["info"])
+        self.setStyleSheet(
+            f"SimBanner {{ background: {bg}; border-bottom: 1px solid {border}; }}"
+            f"SimBanner QLabel {{ color: {fg}; background: transparent; }}"
+            f"SimBanner QPushButton {{ color: {accent}; font-weight: bold; padding: 2px 6px;"
+            f" border-radius: 3px; background: transparent; }}"
+            f"SimBanner QPushButton:hover {{ background: rgba(128, 128, 128, 0.22); }}"
+        )
+
+
+class WelcomeOverlay(QFrame):
+    """Quick-start card shown on the empty oscilloscope backdrop when no document is open."""
+
+    def __init__(self, main, parent):
+        super().__init__(parent)
+        self.main = main
+        self.setObjectName("welcome_overlay")
+        self.setStyleSheet(
+            "#welcome_overlay { background: rgba(8, 22, 30, 212); border: 1px solid rgba(90, 180, 215, 95);"
+            " border-radius: 10px; }"
+            "#welcome_overlay QLabel { color: #d7eef7; background: transparent; }"
+            "#welcome_overlay QPushButton { color: #e8f7fc; background: rgba(36, 108, 138, 130);"
+            " border: 1px solid rgba(95, 190, 225, 110); border-radius: 5px; padding: 7px 14px;"
+            " font-weight: bold; }"
+            "#welcome_overlay QPushButton:hover { background: rgba(48, 138, 175, 185); }"
+            "#welcome_overlay QPushButton#recent_btn { text-align: left; font-weight: normal;"
+            " background: transparent; border: 1px solid transparent; padding: 3px 8px; color: #a8d8eb; }"
+            "#welcome_overlay QPushButton#recent_btn:hover { background: rgba(90, 180, 215, 45);"
+            " color: #ffffff; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 22, 28, 20)
+        lay.setSpacing(12)
+
+        title = QLabel(f"<span style='font-size:20pt; font-weight:bold;'>{APP_NAME}</span>")
+        title.setAlignment(Qt.AlignCenter)
+        sub = QLabel("LTspice-compatible schematic capture & waveform viewer (ngspice)")
+        sub.setAlignment(Qt.AlignCenter)
+        sub.setStyleSheet("color: #96c7db; font-size: 9.5pt;")
+        lay.addWidget(title)
+        lay.addWidget(sub)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+        for label, slot in (("New Schematic  (Ctrl+N)", main.new_schematic),
+                            ("Open File...  (Ctrl+O)", main.open_dialog),
+                            ("Open Examples...", main.open_examples)):
+            b = QPushButton(label)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            btns.addWidget(b)
+        lay.addLayout(btns)
+
+        self.recent_header = QLabel("Recent files")
+        self.recent_header.setStyleSheet("color: #7eb6cc; font-size: 9pt; font-weight: bold; margin-top: 4px;")
+        lay.addWidget(self.recent_header)
+        self.recent_box = QVBoxLayout()
+        self.recent_box.setSpacing(2)
+        lay.addLayout(self.recent_box)
+
+        keys = QLabel("<b>R</b> Resistor &nbsp;·&nbsp; <b>C</b> Capacitor &nbsp;·&nbsp; <b>L</b> Inductor"
+                      " &nbsp;·&nbsp; <b>W</b> Wire &nbsp;·&nbsp; <b>G</b> GND &nbsp;·&nbsp; <b>P</b> Component"
+                      " &nbsp;·&nbsp; <b>A</b> Analysis &nbsp;·&nbsp; <b>Alt+R</b> Run")
+        keys.setAlignment(Qt.AlignCenter)
+        keys.setStyleSheet("color: #88bdd1; font-size: 8.5pt; margin-top: 6px;")
+        lay.addWidget(keys)
+
+    def refresh_recent(self):
+        while self.recent_box.count():
+            item = self.recent_box.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        files = [p for p in self.main._recent() if Path(p).exists()][:5]
+        self.recent_header.setVisible(bool(files))
+        for p in files:
+            btn = QPushButton(f"{Path(p).name}   —   {Path(p).parent}")
+            btn.setObjectName("recent_btn")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(p)
+            btn.clicked.connect(lambda _=False, path=p: self.main.open_file(path))
+            self.recent_box.addWidget(btn)
+        self.adjustSize()
+
+
 class ScopeMdiArea(QMdiArea):
     """MDI area whose empty background looks like LTspice's default 'Oscilloscope' backdrop:
     dark blue-black with faint glowing traces (drawn here, not copied)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.welcome: WelcomeOverlay | None = None
+
+    def set_welcome(self, overlay: WelcomeOverlay):
+        self.welcome = overlay
+        self._position_welcome()
+
+    def _position_welcome(self):
+        if self.welcome is None:
+            return
+        self.welcome.adjustSize()
+        vp = self.viewport().rect()
+        x = max(12, (vp.width() - self.welcome.width()) // 2)
+        y = max(12, (vp.height() - self.welcome.height()) // 2)
+        self.welcome.move(x, y)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._position_welcome()
 
     def paintEvent(self, ev):
         from PySide6.QtGui import QLinearGradient, QPainterPath, QPen, QColor
@@ -133,6 +298,25 @@ class ScopeMdiArea(QMdiArea):
         p.end()
 
 
+class ElidedLabel(QLabel):
+    """Single-line status label that elides on the right without forcing horizontal resize."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(0)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        r = self.contentsRect()
+        elided = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, r.width())
+        self.style().drawItemText(
+            p, r, int(self.alignment()) | Qt.TextSingleLine,
+            self.palette(), self.isEnabled(), elided, self.foregroundRole(),
+        )
+        p.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -158,10 +342,17 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         cl.addWidget(self.tabs)
+        self.sim_banner = SimBanner(self)
+        cl.addWidget(self.sim_banner)
         cl.addWidget(self.mdi, 1)
         self.setCentralWidget(central)
+        self.welcome = WelcomeOverlay(self, self.mdi.viewport())
+        self.mdi.set_welcome(self.welcome)
         self.sim_thread = None
         self.sim_owner = None
+        self._sim_timer = QTimer(self)
+        self._sim_timer.setInterval(250)
+        self._sim_timer.timeout.connect(self._tick_sim_status)
         self.untitled = 0
         self.floating = []             # windows popped out with Float Window
         self.line_style = 0            # Edit > Draw > Line Style for new graphics
@@ -184,13 +375,37 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.BottomDockWidgetArea, self.problems)
         self.problems.hide()
         self.problems.visibilityChanged.connect(self.actions["view_problems"].setChecked)
-        self.status_label = QLabel()
-        f = self.status_label.font()
-        f.setBold(True)              # LTspice's status bar text is bold
-        f.setPointSizeF(f.pointSizeF() * 1.15)
-        self.status_label.setFont(f)
+        self.status_label = ElidedLabel()
+        self._status_normal_font = QFont(self.status_label.font())
+        self._status_normal_font.setBold(True)              # LTspice's status bar text is bold
+        self._status_normal_font.setPointSizeF(self._status_normal_font.pointSizeF() * 1.15)
+        self._status_hover_font = QFont(self.status_label.font())
+        self._status_hover_font.setBold(False)
+        self.status_label.setFont(self._status_normal_font)
+        self._status_base = ""
+        self._hover_active = False
+        self._hover_owner = None
         self.statusBar().addWidget(self.status_label, 1)
+        self.sim_progress = QProgressBar()
+        self.sim_progress.setRange(0, 0)
+        self.sim_progress.setFixedWidth(120)
+        self.sim_progress.setFixedHeight(14)
+        self.sim_progress.setTextVisible(False)
+        self.sim_progress.hide()
+        self.sim_halt_btn = QPushButton("Halt")
+        self.sim_halt_btn.setFlat(True)
+        self.sim_halt_btn.setCursor(Qt.PointingHandCursor)
+        self.sim_halt_btn.setToolTip("Stop the running simulation (Ctrl+H)")
+        self.sim_halt_btn.clicked.connect(self.halt_simulation)
+        self.sim_halt_btn.hide()
+        self.coord_label = QLabel()
+        self.coord_label.setContentsMargins(6, 0, 6, 0)
+        self.coord_label.hide()
+        self.statusBar().addPermanentWidget(self.sim_progress)
+        self.statusBar().addPermanentWidget(self.sim_halt_btn)
+        self.statusBar().addPermanentWidget(self.coord_label)
         self.tabs.setVisible(self.actions["view_tabs"].isChecked())
+        self.welcome.refresh_recent()
         self.resize(1280, 860)
         self.setAcceptDrops(True)
         geo = self.settings.value("main/geometry")
@@ -218,7 +433,11 @@ class MainWindow(QMainWindow):
         if a.icon_name:
             a.setIcon(icons.icon(icon))
         a.setCheckable(checkable)
-        a.setToolTip(tip or text.split("\t")[0].replace("&", ""))
+        base_tip = tip or text.split("\t")[0].replace("&", "")
+        if a.default_keys and f"({a.default_keys[0]})" not in base_tip:
+            a.setToolTip(f"{base_tip} ({a.default_keys[0]})")
+        else:
+            a.setToolTip(base_tip)
         if on == "never":
             a.setStatusTip(tip or "Not implemented in TuxSpice yet")
         if slot is not None:
@@ -247,15 +466,15 @@ class MainWindow(QMainWindow):
         pv = self._plot_viewer
         # File
         A("file_new", "&New Schematic", self.new_schematic, "Ctrl+N", "new", tip="Start drafting a new schematic")
-        A("file_new_symbol", "New Symbol", None, None, "new_symbol", on="never",
-          tip="The symbol editor is not implemented in TuxSpice yet")
+        A("file_new_symbol", "New Symbol", self.new_symbol, None, "new_symbol",
+          tip="Create a new blank symbol (.asy)")
         A("file_new_lib_inductor", "Inductor", None, None, on="never",
           tip="Inductor libraries are not implemented in TuxSpice yet")
         A("file_open", "&Open...", self.open_dialog, "Ctrl+O", "open", tip="Open an existing document")
         A("file_examples", "Open E&xamples...", self.open_examples, None, "examples")
         A("file_close", "&Close", self.close_active, "Ctrl+W", "close", on="doc")
-        A("file_save", "&Save", self.save, "Ctrl+S", "save", tip="Save the active document", on="sch")
-        A("file_save_as", "Save &As...", self.save_as, "Ctrl+Shift+S", "save_as", on="sch")
+        A("file_save", "&Save", self.save, "Ctrl+S", "save", tip="Save the active document", on="saveable")
+        A("file_save_as", "Save &As...", self.save_as, "Ctrl+Shift+S", "save_as", on="saveable")
         A("file_save_all", "Save A&ll", self.save_all)
         A("file_print", "&Print...", self.print_active, "Ctrl+P", "print", tip="Print the active document", on="doc")
         A("file_print_preview", "Print Pre&view", self.print_preview, None, "print_preview", on="doc")
@@ -332,8 +551,8 @@ class MainWindow(QMainWindow):
         # Hierarchy
         A("hier_symbol", "Open or Generate this Sheet's &Symbol", self.open_sheet_symbol, None, "component",
           on="sch")
-        A("hier_new_symbol", "Create a &New Blank Symbol", None, None, "new_symbol", on="never",
-          tip="The symbol editor is not implemented in TuxSpice yet")
+        A("hier_new_symbol", "Create a &New Blank Symbol", self.new_sheet_symbol, None, "new_symbol", on="sch",
+          tip="Create a symbol (.asy) for this schematic sheet")
         A("hier_new_sheet", "Create a New Blank S&heet", self.new_schematic, None, "blank_sheet", on="sch")
         A("hier_subckt", "Generate Sub&ckt Netlist", self.generate_subckt, None, "netlist", on="sch")
         # View
@@ -563,11 +782,15 @@ class MainWindow(QMainWindow):
             for m in menus_:
                 m.menuAction().setVisible(k == kind)
 
-    def context_menu(self, kind, global_pos):
+    def context_menu(self, kind, global_pos, extra_top=None):
         """Right-click menu of a schematic or waveform window (LTspice 26 layout)."""
         from PySide6.QtWidgets import QMenu
         from . import menus
         m = QMenu(self)
+        if extra_top:
+            for text, cb in extra_top:
+                m.addAction(text, cb)
+            m.addSeparator()
         menus.build(m, menus.SCHEMATIC_CONTEXT if kind == "schematic" else menus.WAVEFORM_CONTEXT,
                     self.actions)
         self._update_actions()
@@ -605,9 +828,12 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self, *_):
         sw = self.schematic()
+        symw = self.symbol_window()
         w = self.active_widget()
         on_plot = isinstance(w, PlotWindow)
-        state = {"any": True, "doc": w is not None, "sch": sw is not None, "plot": on_plot, "never": False,
+        state = {"any": True, "doc": w is not None, "sch": sw is not None,
+                 "saveable": sw is not None or symw is not None,
+                 "plot": on_plot, "never": False,
                  "paste": sw is not None and tools.clipboard_has_objects()}
         for k, a in self.actions.items():
             a.setEnabled(state.get(getattr(a, "on", "any"), True))
@@ -655,6 +881,16 @@ class MainWindow(QMainWindow):
             if hasattr(a, "alias_of"):
                 a.setEnabled(self.actions[a.alias_of].isEnabled())
         self._sync_tabs()
+        if self._hover_active and sw is not self._hover_owner:
+            self._clear_hover()
+        self.coord_label.setVisible(sw is not None)
+        if sw is not None:
+            sw._emit_coords()
+        if hasattr(self, "welcome"):
+            empty = not self.mdi.subWindowList()
+            self.welcome.setVisible(empty)
+            if empty:
+                self.mdi._position_welcome()
         if w is not None:
             self.setWindowTitle(f"{APP_NAME} - [{w.title}]")
         else:
@@ -684,11 +920,17 @@ class MainWindow(QMainWindow):
         w = self.active_widget()
         return w if isinstance(w, SchematicWindow) else None
 
+    @staticmethod
+    def _sim_root(sw):
+        if isinstance(sw, SchematicWindow) and sw.hier_root is not None and isValid(sw.hier_root):
+            return sw.hier_root
+        return sw
+
     def plot_window(self, for_schematic=None, slot=0) -> PlotWindow | None:
         w = self.active_widget()
         if for_schematic is None and isinstance(w, PlotWindow):
             return w
-        target = for_schematic or self.schematic()
+        target = self._sim_root(for_schematic or self.schematic())
         for sub in self.mdi.subWindowList():
             pw = sub.widget()
             if isinstance(pw, PlotWindow) and (target is None or pw.source is target) and pw.slot == slot:
@@ -696,17 +938,19 @@ class MainWindow(QMainWindow):
         return None
 
     def plot_windows(self, for_schematic):
+        target = self._sim_root(for_schematic)
         return [s.widget() for s in self.mdi.subWindowList()
-                if isinstance(s.widget(), PlotWindow) and s.widget().source is for_schematic]
+                if isinstance(s.widget(), PlotWindow) and s.widget().source is target]
 
     def _add_window(self, widget, title):
         sub = self.mdi.addSubWindow(widget)
         sub.setWindowTitle(title)
         sub.setWindowIcon(icons.icon(self._doc_icon(widget)))
         if hasattr(widget, "title_changed"):
-            widget.title_changed.connect(lambda: (sub.setWindowTitle(widget.title), self._update_actions()))
+            widget.title_changed.connect(
+                lambda: isValid(sub) and isValid(widget) and (sub.setWindowTitle(widget.title), self._update_actions()))
         if hasattr(widget, "status"):
-            widget.status.connect(self.status_label.setText)
+            widget.status.connect(self._set_status_text)
         widget.destroyed.connect(lambda *_: isValid(self.mdi) and self._update_actions())
         sub.show()
         if len(self.mdi.subWindowList()) == 1:
@@ -718,9 +962,63 @@ class MainWindow(QMainWindow):
         w = SchematicWindow(doc, self)
         w.mode_changed.connect(self.update_orient_actions)
         w.probed.connect(lambda expr, w=w: self._probe(w, expr))
+        w.coords_changed.connect(self._update_coords)
+        w.hover_changed.connect(lambda text, w=w: self._update_hover(w, text))
         self._add_window(w, w.title)
         self.autosaver.track(w)
         return w
+
+    def _apply_status_style(self, hover: bool):
+        if hover:
+            from .appearance import is_dark
+            color = "#b8c7d4" if is_dark() else "#4a5560"
+            self.status_label.setFont(self._status_hover_font)
+            self.status_label.setStyleSheet(f"color: {color};")
+        else:
+            self.status_label.setFont(self._status_normal_font)
+            self.status_label.setStyleSheet("")
+
+    def _set_status_text(self, text: str):
+        self._status_base = text
+        if self._hover_active:
+            owner = self._hover_owner
+            self._hover_active = False
+            self._hover_owner = None
+            if owner is not None and isValid(owner):
+                owner._last_hover = ""
+            self._apply_status_style(hover=False)
+        self.status_label.setText(text)
+
+    def _update_hover(self, owner, text: str):
+        if owner is not self.schematic() or self.sim_thread is not None:
+            if self._hover_active and owner is self._hover_owner:
+                self._clear_hover()
+            return
+        if text:
+            if not self._hover_active:
+                self._status_base = self.status_label.text()
+                self._hover_active = True
+                self._apply_status_style(hover=True)
+            self._hover_owner = owner
+            self.status_label.setText(text)
+        elif self._hover_active:
+            self._clear_hover()
+
+    def _clear_hover(self):
+        if not self._hover_active:
+            return
+        owner = self._hover_owner
+        self._hover_active = False
+        self._hover_owner = None
+        if owner is not None and isValid(owner):
+            owner._last_hover = ""
+        self._apply_status_style(hover=False)
+        self.status_label.setText(self._status_base)
+
+    def _update_coords(self, text: str):
+        if self.schematic() is not None:
+            self.coord_label.setText(text)
+            self.coord_label.show()
 
     def import_model(self):
         sw = self.schematic()
@@ -774,11 +1072,39 @@ class MainWindow(QMainWindow):
         doc = SchematicDocument(asc.Schematic(items=[]))
         self._attach_schematic(doc)
 
+    def symbol_window(self):
+        from .symbol_window import SymbolWindow
+        w = self.active_widget()
+        return w if isinstance(w, SymbolWindow) else None
+
+    def _attach_symbol(self, win):
+        sub = self._add_window(win, win.title)
+        win.status.connect(self._set_status_text)
+        win.coords_changed.connect(self.coord_label.setText)
+        win.title_changed.connect(lambda sub=sub, win=win: (
+            (sub.setWindowTitle(win.title), self._sync_tabs()) if sub in self.mdi.subWindowList() else None))
+        win.doc.undo.indexChanged.connect(self._update_actions)
+        self._update_actions()
+        return win
+
+    def new_symbol(self):
+        from .symbol_window import SymbolWindow
+        return self._attach_symbol(SymbolWindow.new_blank(symbol_type="CELL"))
+
+    def new_sheet_symbol(self):
+        from .symbol_window import SymbolWindow
+        sw = self.schematic()
+        if sw is None:
+            return self.new_symbol()
+        name = sw.doc.path.stem if sw.doc.path else "Block1"
+        win = SymbolWindow.from_schematic(sw.doc, name=name)
+        return self._attach_symbol(win)
+
     def open_dialog(self):
         start = self.settings.value("file/last_dir", str(config.EXAMPLES_DIR))
         path, _ = QFileDialog.getOpenFileName(
             self, "Open", start,
-            "LTspice files (*.asc *.net *.cir *.sp *.raw);;Schematics (*.asc);;"
+            "LTspice files (*.asc *.asy *.net *.cir *.sp *.raw);;Schematics (*.asc);;Symbols (*.asy);;"
             "Netlists (*.net *.cir *.sp);;Waveforms (*.raw);;All files (*)")
         if path:
             self.open_file(path)
@@ -789,11 +1115,36 @@ class MainWindow(QMainWindow):
         if path:
             self.open_file(path)
 
+    def descend_schematic(self, path, root, hier_path, port_nets=None):
+        """Open (or activate) a hierarchical child sheet and attach it to `root`'s simulation."""
+        path = Path(path)
+        self.open_file(path)
+        target = path.resolve()
+        for w in self._all_widgets():
+            if isinstance(w, SchematicWindow) and w.doc.path and w.doc.path.resolve() == target:
+                w.set_hier_context(root, hier_path, port_nets)
+                self._set_status_text(f"Hierarchy: {':'.join(hier_path)}")
+                self._update_actions()
+                return w
+        return None
+
+    def _sync_hier_children(self, root, plot):
+        for w in self._all_widgets():
+            if isinstance(w, SchematicWindow) and w.hier_root is root:
+                w.sim_plot = plot
+                w._op_vectors_for = None
+
+    def _sync_hier_op(self, root, values):
+        for w in self._all_widgets():
+            if isinstance(w, SchematicWindow) and w.hier_root is root:
+                w.sync_op_values(values)
+
     def open_file(self, path):
+        from .symbol_window import SymbolWindow
         path = Path(path)
         for sub in self.mdi.subWindowList():
             w = sub.widget()
-            if isinstance(w, SchematicWindow) and w.doc.path and w.doc.path.resolve() == path.resolve():
+            if isinstance(w, (SchematicWindow, SymbolWindow)) and w.doc.path and w.doc.path.resolve() == path.resolve():
                 self.mdi.setActiveSubWindow(sub)
                 return
         self.settings.setValue("file/last_dir", str(path.parent))
@@ -802,6 +1153,8 @@ class MainWindow(QMainWindow):
         try:
             if ext == ".asc":
                 self._attach_schematic(SchematicDocument.open(path))
+            elif ext == ".asy":
+                self._attach_symbol(SymbolWindow.open_file(path))
             elif ext == ".raw":
                 plots = read_raw(path)
                 plot = next((p for p in plots if p.analysis != "op"), plots[0])
@@ -823,6 +1176,10 @@ class MainWindow(QMainWindow):
         self._refresh_recent()
 
     def _refresh_recent(self):
+        if hasattr(self, "welcome"):
+            self.welcome.refresh_recent()
+            if self.welcome.isVisible():
+                self.mdi._position_welcome()
         if not hasattr(self, "recent_menu"):
             return
         for menu in self.recent_menus:
@@ -836,6 +1193,9 @@ class MainWindow(QMainWindow):
             sub.close()
 
     def save(self):
+        symw = self.symbol_window()
+        if symw is not None:
+            return symw.save()
         sw = self.schematic()
         if sw is None:
             return False
@@ -845,6 +1205,12 @@ class MainWindow(QMainWindow):
         return True
 
     def save_as(self):
+        symw = self.symbol_window()
+        if symw is not None:
+            ok = symw.save_as()
+            if ok and symw.path:
+                self._add_recent(symw.path)
+            return ok
         sw = self.schematic()
         if sw is None:
             return False
@@ -860,9 +1226,11 @@ class MainWindow(QMainWindow):
         return True
 
     def save_all(self):
+        from .symbol_window import SymbolWindow
         cur = self.mdi.activeSubWindow()
         for sub in self.mdi.subWindowList():
-            if isinstance(sub.widget(), SchematicWindow) and sub.widget().doc.modified:
+            w = sub.widget()
+            if isinstance(w, (SchematicWindow, SymbolWindow)) and w.doc.modified:
                 self.mdi.setActiveSubWindow(sub)
                 self.save()
         if cur:
@@ -1258,14 +1626,26 @@ class MainWindow(QMainWindow):
         self.sim_owner = w
         self._sim_netlist = text
         self._sim_interactive = interactive
+        self.sim_banner.hide()
         self.sim_thread = SimThread(sim)
         self.sim_thread.done.connect(self._sim_done)
-        self.status_label.setText("Simulating...")
         import time
         self._sim_started = time.monotonic()
+        self._clear_hover()
+        self._tick_sim_status()
+        self.sim_progress.show()
+        self.sim_halt_btn.show()
+        self._sim_timer.start()
         self.sim_thread.start()
         self._update_actions()
         return True, "\n".join(nl.errors) if isinstance(w, SchematicWindow) else ""
+
+    def _tick_sim_status(self):
+        import time
+        elapsed = max(0.0, time.monotonic() - getattr(self, "_sim_started", time.monotonic()))
+        name = (self.sim_owner.title.rstrip("*")
+                if self.sim_owner is not None and isValid(self.sim_owner) else "circuit")
+        self.status_label.setText(f"Simulating {name}... {elapsed:.1f}s")
 
     def activate_window_of(self, widget):
         for sub in self.mdi.subWindowList():
@@ -1298,8 +1678,13 @@ class MainWindow(QMainWindow):
             self.sim_thread.wait(3000)
 
     def _sim_done(self, res: SimResult):
+        import time
         owner = self.sim_owner
         self.sim_thread = None
+        self._sim_timer.stop()
+        self.sim_progress.hide()
+        self.sim_halt_btn.hide()
+        elapsed = max(0.0, time.monotonic() - getattr(self, "_sim_started", time.monotonic()))
         self.last_log = "\n".join(res.errors + res.warnings) + ("\n\n" if res.errors or res.warnings else "") + res.log
         if res.measurements:
             self.last_log = "Measurements:\n" + "\n".join(f"{k}: {v}" for k, v in res.measurements) \
@@ -1310,13 +1695,23 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._notify_done(owner, res)
         if not res.ok:
-            self.status_label.setText("Simulation failed")
+            self.status_label.setText(f"Simulation failed ({elapsed:.2f}s)")
             from ..sim.diagnose import explain
             issues = explain(res.log, res.errors, getattr(self, "_sim_netlist", ""))
             src = owner if isinstance(owner, SchematicWindow) and isValid(owner) else None
             name = owner.title.rstrip("*") if owner is not None and isValid(owner) else "simulation"
             self.problems.show_issues(src, issues, f"Run of {name} failed")
             self.problems.kind = "run"
+            joined = "\n".join(res.errors + res.warnings)
+            if "encrypted" in joined.lower() and "behavioural clone" not in joined.lower():
+                banner_msg = "Encrypted ADI model detected (no TuxSpice behavioural clone available yet)."
+            elif issues:
+                banner_msg = issues[0].message
+            elif res.errors:
+                banner_msg = res.errors[0]
+            else:
+                banner_msg = "Simulation failed — see SPICE Error Log for details."
+            self.sim_banner.show_message("error", "Simulation failed", banner_msg, show_problems=bool(issues))
             if not getattr(self, "_sim_interactive", True):
                 self.status_label.setText("Simulation failed (started by an AI assistant; see Ctrl+L)")
                 return
@@ -1328,8 +1723,22 @@ class MainWindow(QMainWindow):
             msg.setDetailedText(res.log[-20000:])
             msg.exec()
             return
-        self.status_label.setText("Simulation done" + (f" — {len(res.warnings)} warning(s), see Ctrl+L"
-                                                       if res.warnings else ""))
+        clones = [w.split(":", 1)[0].strip() for w in res.warnings if "behavioural clone" in w.lower()]
+        other_warns = [w for w in res.warnings if "behavioural clone" not in w.lower()]
+        if clones:
+            parts_str = ", ".join(dict.fromkeys(clones))
+            extra = f" (+ {len(other_warns)} warning(s))" if other_warns else ""
+            self.sim_banner.show_message(
+                "info", "Behavioural clone",
+                f"Using TuxSpice behavioural clone for {parts_str} (original ADI model is encrypted){extra}.",
+            )
+        elif other_warns:
+            summary = other_warns[0] if len(other_warns) == 1 else f"{len(other_warns)} warnings — {other_warns[0]}"
+            self.sim_banner.show_message("warning", "Warnings", summary)
+        else:
+            self.sim_banner.hide()
+        self.status_label.setText(f"Simulation done in {elapsed:.2f}s"
+                                  + (f" — {len(res.warnings)} warning(s), see Ctrl+L" if res.warnings else ""))
         if getattr(self.problems, "kind", None) == "run":
             self.problems.clear_for(owner)
         self._last_raw = res.raw_path
@@ -1380,6 +1789,7 @@ class MainWindow(QMainWindow):
                     values[n.lower()] = float(plot.data[v.index][0].real)
             owner.doc.scene.op_values = values
             owner.doc.scene.rebuild()
+            self._sync_hier_op(owner, values)
         dlg = QDialog(self)
         dlg.setWindowTitle("* Operating Point *")
         lay = QVBoxLayout(dlg)
@@ -1432,7 +1842,7 @@ class MainWindow(QMainWindow):
 
     def _new_viewer(self, plot, title):
         viewer = WaveformViewer(plot, title)
-        viewer.status.connect(self.status_label.setText)
+        viewer.status.connect(self._set_status_text)
         viewer.menu_provider = lambda pos, v=viewer: self._plot_context_menu(v, pos)
         viewer.traces_changed.connect(self._update_actions)
         return viewer
@@ -1475,6 +1885,7 @@ class MainWindow(QMainWindow):
         viewer.save_plot_settings.connect(lambda pw=pw: self.save_plot_settings(pw))
         if isinstance(owner, SchematicWindow):
             owner.sim_plot = plot
+            self._sync_hier_children(owner, plot)
         pw.raw_path = getattr(self, "_last_raw", None)
         self._update_actions()
 
@@ -1974,6 +2385,10 @@ class MainWindow(QMainWindow):
                 a.setIcon(icons.icon(a.icon_name))
         for sub in self.mdi.subWindowList():
             sub.setWindowIcon(icons.icon(self._doc_icon(sub.widget())))
+        if hasattr(self, "sim_banner") and self.sim_banner.isVisible():
+            self.sim_banner.refresh_style()
+        if getattr(self, "_hover_active", False):
+            self._apply_status_style(hover=True)
         self.apply_toolbar_size()
 
     def changeEvent(self, ev):

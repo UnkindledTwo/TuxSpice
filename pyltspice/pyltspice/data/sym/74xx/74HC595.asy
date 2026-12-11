@@ -1,0 +1,62 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -80 -160 80 160
+LINE Normal -80 -104 -68 -96
+LINE Normal -80 -88 -68 -96
+LINE Normal -80 -72 -68 -64
+LINE Normal -80 -56 -68 -64
+WINDOW 0 0 -176 Center 2
+WINDOW 3 0 176 Center 2
+SYMATTR Value 74HC595
+SYMATTR Prefix X
+SYMATTR SpiceModel 74HC595
+SYMATTR ModelFile tuxspice_logic_ext.lib
+SYMATTR Description High-speed CMOS 8-bit serial-in parallel-out shift register with output latch and 3-state outputs (2-6 V). TuxSpice behavioural model.
+PIN -80 -128 LEFT 8
+PINATTR PinName DS
+PINATTR SpiceOrder 1
+PIN -80 -96 LEFT 16
+PINATTR PinName SHCP
+PINATTR SpiceOrder 2
+PIN -80 -64 LEFT 16
+PINATTR PinName STCP
+PINATTR SpiceOrder 3
+PIN -80 -32 LEFT 8
+PINATTR PinName _MR
+PINATTR SpiceOrder 4
+PIN -80 0 LEFT 8
+PINATTR PinName _OE
+PINATTR SpiceOrder 5
+PIN 80 -128 RIGHT 8
+PINATTR PinName Q0
+PINATTR SpiceOrder 6
+PIN 80 -96 RIGHT 8
+PINATTR PinName Q1
+PINATTR SpiceOrder 7
+PIN 80 -64 RIGHT 8
+PINATTR PinName Q2
+PINATTR SpiceOrder 8
+PIN 80 -32 RIGHT 8
+PINATTR PinName Q3
+PINATTR SpiceOrder 9
+PIN 80 0 RIGHT 8
+PINATTR PinName Q4
+PINATTR SpiceOrder 10
+PIN 80 32 RIGHT 8
+PINATTR PinName Q5
+PINATTR SpiceOrder 11
+PIN 80 64 RIGHT 8
+PINATTR PinName Q6
+PINATTR SpiceOrder 12
+PIN 80 96 RIGHT 8
+PINATTR PinName Q7
+PINATTR SpiceOrder 13
+PIN 80 128 RIGHT 8
+PINATTR PinName Q7S
+PINATTR SpiceOrder 14
+PIN -80 96 LEFT 8
+PINATTR PinName VCC
+PINATTR SpiceOrder 15
+PIN -80 128 LEFT 8
+PINATTR PinName GND
+PINATTR SpiceOrder 16

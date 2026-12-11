@@ -1,0 +1,133 @@
+* TuxSpice linear voltage regulator macro-models (ngspice-native).
+* Smooth behavioural models for fixed positive (78xx), fixed negative (79xx),
+* adjustable (LM317), and LDO (AMS1117) regulators with dropout, load regulation,
+* current limiting, and quiescent current.
+* Pins:
+*   Fixed positive/negative & LDO: IN GND OUT
+*   Adjustable (LM317):            IN ADJ OUT
+
+.subckt TUX_REG_POS in gnd out params: Vnom=5.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+* Smooth available headroom: max(0, V(in,gnd) - Vdo)
+Bavail avail 0 V=0.5*((V(in,gnd)-{Vdo})+sqrt((V(in,gnd)-{Vdo})**2+0.0025))
+* Smooth target output: min(Vnom, V(avail))
+Btgt tgt 0 V=0.5*({Vnom}+V(avail)-sqrt(({Vnom}-V(avail))**2+0.0025))
+* Unidirectional current-limited pass element (sources current from IN to OUT)
+Bireq ireq 0 V={Ilim}*tanh((V(tgt)-V(out,gnd))/({Rout}*{Ilim}))
+Bpass in out I=0.5*(V(ireq)+sqrt(V(ireq)**2+1e-10))
+* Quiescent current (ramps off smoothly when unpowered)
+Biq in gnd I={Iq}*0.5*(1+tanh((V(in,gnd)-0.8)/0.3))
+Rbleed out gnd 100k
+Cout out gnd 10p
+.ends TUX_REG_POS
+
+.subckt TUX_REG_NEG in gnd out params: Vnom=5.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+* Negative regulator: V(in) < V(gnd), regulates V(out,gnd) = -Vnom
+Bavail avail 0 V=0.5*((V(gnd,in)-{Vdo})+sqrt((V(gnd,in)-{Vdo})**2+0.0025))
+Btgt tgt 0 V=0.5*({Vnom}+V(avail)-sqrt(({Vnom}-V(avail))**2+0.0025))
+* Unidirectional current-limited pass element (sinks current from OUT to IN)
+Bireq ireq 0 V={Ilim}*tanh((V(tgt)-V(gnd,out))/({Rout}*{Ilim}))
+Bpass out in I=0.5*(V(ireq)+sqrt(V(ireq)**2+1e-10))
+* Quiescent current (flows from GND to IN when powered)
+Biq gnd in I={Iq}*0.5*(1+tanh((V(gnd,in)-0.8)/0.3))
+Rbleed gnd out 100k
+Cout gnd out 10p
+.ends TUX_REG_NEG
+
+* ---- Positive fixed regulators (IN GND OUT) ----
+.subckt LM7805 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=5.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+.ends LM7805
+
+.subckt L7805 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=5.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+.ends L7805
+
+.subckt 78L05 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=5.0 Vdo=1.7 Ilim=0.15 Rout=0.10 Iq=3m
+.ends 78L05
+
+.subckt 78M05 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=5.0 Vdo=2.0 Ilim=0.7 Rout=0.04 Iq=4.5m
+.ends 78M05
+
+.subckt LM7812 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=12.0 Vdo=2.0 Ilim=1.5 Rout=0.025 Iq=5m
+.ends LM7812
+
+.subckt 7812 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=12.0 Vdo=2.0 Ilim=1.5 Rout=0.025 Iq=5m
+.ends 7812
+
+.subckt LM78L15 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=15.0 Vdo=1.7 Ilim=0.15 Rout=0.12 Iq=3.5m
+.ends LM78L15
+
+.subckt 78L15 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=15.0 Vdo=1.7 Ilim=0.15 Rout=0.12 Iq=3.5m
+.ends 78L15
+
+* ---- Negative fixed regulators (IN GND OUT) ----
+.subckt LM7905 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=5.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+.ends LM7905
+
+.subckt L7905 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=5.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+.ends L7905
+
+.subckt 79L05 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=5.0 Vdo=1.7 Ilim=0.15 Rout=0.10 Iq=3m
+.ends 79L05
+
+.subckt LM7906 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=6.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+.ends LM7906
+
+.subckt L7906 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=6.0 Vdo=2.0 Ilim=1.5 Rout=0.02 Iq=5m
+.ends L7906
+
+.subckt LM7908 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=8.0 Vdo=2.0 Ilim=1.5 Rout=0.025 Iq=5m
+.ends LM7908
+
+.subckt L7908 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=8.0 Vdo=2.0 Ilim=1.5 Rout=0.025 Iq=5m
+.ends L7908
+
+.subckt LM7909 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=9.0 Vdo=2.0 Ilim=1.5 Rout=0.025 Iq=5m
+.ends LM7909
+
+.subckt L7909 in gnd out
+X1 in gnd out TUX_REG_NEG Vnom=9.0 Vdo=2.0 Ilim=1.5 Rout=0.025 Iq=5m
+.ends L7909
+
+* ---- Adjustable positive regulator (IN ADJ OUT) ----
+* Regulates V(out, adj) = 1.25 V with ~50 uA adjustment pin current (Iadj).
+.subckt LM317 in adj out params: Vref=1.25 Vdo=2.0 Ilim=1.5 Rout=0.02 Iadj=50u
+Bavail avail 0 V=0.5*((V(in,adj)-{Vdo})+sqrt((V(in,adj)-{Vdo})**2+0.0025))
+Btgt tgt 0 V=0.5*({Vref}+V(avail)-sqrt(({Vref}-V(avail))**2+0.0025))
+Bireq ireq 0 V={Ilim}*tanh((V(tgt)-V(out,adj))/({Rout}*{Ilim}))
+Bpass in out I=0.5*(V(ireq)+sqrt(V(ireq)**2+1e-10))
+Biadj in adj I={Iadj}*0.5*(1+tanh((V(in,adj)-1.0)/0.3))
+Rbleed out adj 1Meg
+Cout out adj 10p
+.ends LM317
+
+* ---- Low-dropout (LDO) fixed positive regulators (IN GND OUT) ----
+.subckt AMS1117-5.0 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=5.0 Vdo=1.1 Ilim=1.0 Rout=0.015 Iq=5m
+.ends AMS1117-5.0
+
+.subckt AMS1117_5V in gnd out
+X1 in gnd out TUX_REG_POS Vnom=5.0 Vdo=1.1 Ilim=1.0 Rout=0.015 Iq=5m
+.ends AMS1117_5V
+
+.subckt AMS1117-3.3 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=3.3 Vdo=1.1 Ilim=1.0 Rout=0.015 Iq=5m
+.ends AMS1117-3.3
+
+.subckt AMS1117_3V3 in gnd out
+X1 in gnd out TUX_REG_POS Vnom=3.3 Vdo=1.1 Ilim=1.0 Rout=0.015 Iq=5m
+.ends AMS1117_3V3

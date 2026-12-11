@@ -1,0 +1,616 @@
+* TuxSpice Robotistan catalog Analog, Power, Regulator, PWM, Supervisor,
+* Display, Audio Equalizer, and Sensor IC macro-models (ngspice-native).
+*
+* Self-contained with distinct internal helper names (TUX_RA_*) so it can be
+* combined freely with all other tuxspice_*.lib libraries in the same netlist.
+*
+* Parts included:
+*   Op-amps:       LM4558, LM2902, LM348                     (In+ In- V+ V- OUT)
+*   Comparators:   LM393, LM2903, LM339                      (In+ In- V+ V- OUT)
+*   LDO / Linear:  LF33                                      (IN GND OUT)
+*                  LM723                                     (VZ VREF INV NI VCC VC VOUT CS CL VEE COMP)
+*   Switchers:     MT3608                                    (SW GND FB EN IN)
+*                  LM2575-5.0, LM2575-ADJ                    (VIN OUT GND FB ON_OFF)
+*                  LM2576-5.0, LM2576-ADJ                    (VIN OUT GND FB ON_OFF)
+*   PWM:           SG3525                                    (INV NI SYNC OSC CT RT DISCH SS COMP SD OUTA GND VC OUTB VIN VREF)
+*                  UC2842, TL3845                            (COMP VFB ISENSE RTCT GND OUT VCC VREF)
+*   Supervisors:   MAX705, MAX706, MAX813                    (MR VCC GND PFI PFO WDI RESET_B/RESET WDO)
+*   Display:       LM3914                                    (VCC GND SIG RLO RHI REFOUT MODE LED1..LED10)
+*   Audio EQ:      MSGEQ7                                    (VDD VSS OUT STROBE IN GND_REF RESET CKIN)
+*   Sensors:       A3144                                     (VCC GND OUT B_MT)
+*                  DS18B20                                   (VDD DQ GND TEMP_C)
+
+.model TUX_RA_DCLAMP D(Is=1e-12 N=0.2 Rs=1)
+
+* ============================================================================
+* 1. Op-Amps (In+ In- V+ V- OUT)
+* ============================================================================
+.subckt TUX_RA_OPAMP inp inn vp vn out params: Aol=100k GBW=1Meg SR=1Meg Vos=1m Ib=10n Ios=1n
++ Rin=1Meg Iq=1m Vohr=1.5 Volr=1.5 Rout=50 Ilim=25m
+Vos ip inp {Vos}
+Iip ip vn {Ib+Ios/2}
+Iin inn vn {Ib-Ios/2}
+Rin ip inn {Rin}
+Iq vp vn {Iq}
+Bmid mid 0 V=(V(vp)+V(vn))/2
+Rg n1 mid 1Meg
+Cg n1 mid {Aol/(1Meg*6.2832*GBW)}
+Bgm mid n1 I={SR*Aol/(1Meg*6.2832*GBW)}*tanh((V(ip)-V(inn))*6.2832*GBW/SR)
+Bhi hi 0 V=V(vp)-{Vohr}
+Blo lo 0 V=V(vn)+{Volr}
+Dhi n1 hi TUX_RA_DCLAMP
+Dlo lo n1 TUX_RA_DCLAMP
+Bsrc vp out I=0.5*({Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim}))+sqrt(({Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim})))**2+1e-12))
+Bsnk out vn I=0.5*(sqrt(({Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim})))**2+1e-12)-{Ilim}*tanh((V(n1)-V(out))/({Rout}*{Ilim})))
+.ends TUX_RA_OPAMP
+
+* Dual general-purpose bipolar op-amp (GBW=3MHz, SR=1V/us, AOL=100dB, Vos=0.5mV, Isc=25mA)
+.subckt LM4558 1 2 3 4 5
+X1 1 2 3 4 5 TUX_RA_OPAMP Aol=100k GBW=3Meg SR=1Meg Vos=0.5m Ib=30n Ios=5n Rin=5Meg Iq=1.75m Vohr=1.5 Volr=1.5 Rout=75 Ilim=25m
+.ends LM4558
+
+* Automotive quad single-supply op-amp (GBW=1.2MHz, SR=0.5V/us, AOL=100dB, V- rail capable)
+.subckt LM2902 1 2 3 4 5
+X1 1 2 3 4 5 TUX_RA_OPAMP Aol=100k GBW=1.2Meg SR=0.5Meg Vos=2m Ib=-20n Ios=2n Rin=10Meg Iq=0.25m Vohr=1.5 Volr=0.02 Rout=50 Ilim=30m
+.ends LM2902
+
+* Quad 741-style general-purpose op-amp (GBW=1MHz, SR=0.5V/us, AOL=100dB)
+.subckt LM348 1 2 3 4 5
+X1 1 2 3 4 5 TUX_RA_OPAMP Aol=100k GBW=1Meg SR=0.5Meg Vos=1m Ib=30n Ios=4n Rin=2.5Meg Iq=0.6m Vohr=2.0 Volr=2.0 Rout=75 Ilim=25m
+.ends LM348
+
+* ============================================================================
+* 2. Open-Collector Comparators (In+ In- V+ V- OUT)
+* ============================================================================
+.subckt TUX_RA_COMP_OC inp inn vp vn out params: Vos=2m Ib=-25n Rin=10Meg Iq=0.4m
++ Vtrans=0.5m Tau=100n Ron=25 Isink=16m Roff=100Meg
+Vos ip inp {Vos}
+Iip ip vn {Ib}
+Iin inn vn {Ib}
+Rin ip inn {Rin}
+Iq vp vn {Iq}
+Bdrv 0 sw I=0.5*(1-tanh((V(ip)-V(inn))/{Vtrans}))
+Rsw sw 0 1
+Csw sw 0 {Tau}
+Bvpos vpos 0 V=0.5*(V(out,vn)+sqrt(V(out,vn)**2+1e-6))
+Bout out vn I=V(sw)*{Isink}*tanh(V(vpos)/({Ron}*{Isink}))+V(out,vn)/{Roff}
+.ends TUX_RA_COMP_OC
+
+.subckt LM393 1 2 3 4 5
+X1 1 2 3 4 5 TUX_RA_COMP_OC Vos=2m Ib=-25n Rin=10Meg Iq=0.4m Vtrans=0.5m Tau=100n Ron=25 Isink=16m Roff=100Meg
+.ends LM393
+
+.subckt LM2903 1 2 3 4 5
+X1 1 2 3 4 5 TUX_RA_COMP_OC Vos=2m Ib=-25n Rin=10Meg Iq=0.4m Vtrans=0.5m Tau=100n Ron=25 Isink=16m Roff=100Meg
+.ends LM2903
+
+.subckt LM339 1 2 3 4 5
+X1 1 2 3 4 5 TUX_RA_COMP_OC Vos=2m Ib=-25n Rin=10Meg Iq=0.2m Vtrans=0.5m Tau=100n Ron=25 Isink=16m Roff=100Meg
+.ends LM339
+
+* ============================================================================
+* 3. Linear Regulators: LF33 (LDO) and LM723 (Precision Adjustable)
+* ============================================================================
+.subckt TUX_RA_REG_POS in gnd out params: Vnom=3.3 Vdo=0.45 Ilim=0.5 Rout=0.04 Iq=0.5m
+Bavail avail 0 V=0.5*((V(in,gnd)-{Vdo})+sqrt((V(in,gnd)-{Vdo})**2+0.0025))
+Btgt tgt 0 V=0.5*({Vnom}+V(avail)-sqrt(({Vnom}-V(avail))**2+0.0025))
+Bireq ireq 0 V={Ilim}*tanh((V(tgt)-V(out,gnd))/({Rout}*{Ilim}))
+Bpass in out I=0.5*(V(ireq)+sqrt(V(ireq)**2+1e-10))
+Biq in gnd I={Iq}*0.5*(1+tanh((V(in,gnd)-0.8)/0.3))
+Rbleed out gnd 100k
+Cout out gnd 10p
+.ends TUX_RA_REG_POS
+
+* LF33: 3.3 V, 500 mA LDO, Vdo=0.45 V (IN GND OUT)
+.subckt LF33 in gnd out
+X1 in gnd out TUX_RA_REG_POS Vnom=3.3 Vdo=0.45 Ilim=0.5 Rout=0.04 Iq=0.5m
+.ends LF33
+
+* LM723: Classic precision adjustable regulator
+* Pins: VZ VREF INV NI VCC VC VOUT CS CL VEE COMP
+.subckt LM723 vz vref inv ni vcc vc vout cs cl vee comp
+* Quiescent supply current (~2.3 mA)
+Biq vcc vee I=2.3m*0.5*(1+tanh((V(vcc,vee)-4.0)/0.5))
+* Precision 7.15 V reference above VEE (sourced from VCC, ~15 mA limit)
+Bvref_av vrav 0 V=0.5*((V(vcc,vee)-1.8)+sqrt((V(vcc,vee)-1.8)**2+0.01))
+Bvref_tg vrtg 0 V=0.5*(7.15+V(vrav)-sqrt((7.15-V(vrav))**2+0.01))
+Bvref_rq vrrq 0 V=0.015*tanh((V(vrtg)-V(vref,vee))/(2.0*0.015))
+Bvref_sr vcc vref I=0.5*(V(vrrq)+sqrt(V(vrrq)**2+1e-12))
+Rvref_pd vref vee 50k
+Cvref_i  vref vee 10p
+* Error amplifier: NI (+) vs INV (-) -> COMP
+Rni  ni  vee 10Meg
+Rinv inv vee 10Meg
+Bea  vee comp I=1m*tanh((V(ni)-V(inv))/0.05)
+Rcomp comp vee 50k
+Ccomp comp vee 15p
+Bchi chi 0 V=V(vcc)-0.8
+Bclo clo 0 V=V(vee)+0.7
+Bclamp_hi comp vee I=10m*0.5*(1+tanh((V(comp)-V(chi))/0.1))
+Bclamp_lo vee comp I=10m*0.5*(1+tanh((V(clo)-V(comp))/0.1))
+* Current-limit sense transistor: pulls COMP toward VEE when V(cl,cs) > 0.65 V
+Rclcs cl cs 100k
+Rcs_g cs vee 10Meg
+Bcl_sink comp vee I=10m*0.5*(1+tanh((V(cl,cs)-0.65)/0.03))
+* Series pass NPN transistor: collector VC, emitter VOUT, base driven by COMP
+* V(vout) tracks V(comp) - 0.7 V, limited by V(vc) - 0.3 V and Ilim ~ 150 mA
+Bve_tgt vetg 0 V=0.5*((V(comp,vee)-0.7)+sqrt((V(comp,vee)-0.7)**2+1e-4))
+Bvc_lim vclm 0 V=0.5*((V(vc,vee)-0.3)+sqrt((V(vc,vee)-0.3)**2+1e-4))
+Bvo_tgt votg 0 V=0.5*(V(vetg)+V(vclm)-sqrt((V(vetg)-V(vclm))**2+1e-4))
+Bipass_r ipr 0 V=0.15*tanh((V(votg)-V(vout,vee))/(0.5*0.15))
+Bpass vc vout I=0.5*(V(ipr)+sqrt(V(ipr)**2+1e-12))
+Rvout_pd vout vee 100k
+Cvout_i  vout vee 10p
+* Internal 6.2 V Zener diode from VOUT (cathode) to VZ (anode)
+Bvz_err vzerr 0 V=0.5*((V(vout,vz)-6.2)+sqrt((V(vout,vz)-6.2)**2+1e-4))
+Bzener vout vz I=0.05*tanh(V(vzerr)/(10.0*0.05))+V(vout,vz)/10Meg
+Rvz_g  vz vee 10Meg
+.ends LM723
+
+* ============================================================================
+* 4. Switching Regulators: MT3608 (Boost) & LM2575 / LM2576 (Buck)
+* ============================================================================
+
+* MT3608: 1.2 MHz, 2 A step-up (boost) converter, Vfb = 0.6 V
+* Pins: SW GND FB EN IN
+.subckt MT3608 sw gnd fb en in params: fsw=1.2Meg Vref=0.6 Ilim=2.5 Ron=0.12
+Rin_en  en gnd 1Meg
+Rfb_in  fb gnd 10Meg
+* UVLO (1.8 V) and Enable (1.0 V)
+Buvlo uvlo 0 V=0.5*(1+tanh((V(in,gnd)-1.8)/0.15))
+Ben   en_ok 0 V=V(uvlo)*0.5*(1+tanh((V(en,gnd)-1.0)/0.1))
+* Quiescent current (~1.5 mA active, <1 uA shutdown)
+Biq in gnd I=1.5m*V(en_ok)+0.5u*V(uvlo)
+* Error amplifier (Vref=0.6 V vs FB) with Type-II compensation & smooth ±3V clamp
+Bea 0 comp I=V(en_ok)*0.5m*tanh(({Vref}-V(fb,gnd))/0.005)
+Rcomp comp 0 50k
+Ccomp comp cz 10n
+Rzero cz   0  1k
+Chf   comp 0  500p
+Bch_m comp 0 I=5m*0.5*(1+tanh((V(comp)-3.0)/0.2))
+Bcl_m 0 comp I=5m*0.5*(1+tanh((-3.0-V(comp))/0.2))
+Bduty duty 0 V=0.04+0.82*0.5*(1+tanh(V(comp)/1.0))
+* Smooth triangle ramp at fsw (1.2 MHz)
+Bramp ramp 0 V=0.5*(1+0.63661977*asin(0.98*sin(6.2831853*{fsw}*time)))
+* PWM gate drive (disabled when en_ok=0)
+Bdrv drv 0 V=V(en_ok)*0.5*(1+tanh((V(duty)-V(ramp))/0.02))
+* Low-side power NMOS switch SW -> GND (unidirectional current sink with Ilim)
+Bvsw vswp 0 V=0.5*(V(sw,gnd)+sqrt(V(sw,gnd)**2+1e-4))
+Bsw sw gnd I=V(drv)*{Ilim}*tanh(V(vswp)/({Ron}*{Ilim}))+V(sw,gnd)/1Meg
+.ends MT3608
+
+* Simple Switcher 52 kHz buck core (LM2575 / LM2576)
+* Pins: VIN OUT GND FB ON_OFF (ON_OFF is active-LOW: <1.3V = ON, >1.4V = OFF)
+.subckt TUX_RA_BUCK52 vin out gnd fb on_off params: Vref=1.23 fsw=52k Ilim=1.5 Ron=0.25 Vsat=0.9
+Rfb_in fb     gnd 10Meg
+Ronoff on_off gnd 100k
+* UVLO (~4.0 V) and active-LOW ON_OFF pin
+Buvlo uvlo  0 V=0.5*(1+tanh((V(vin,gnd)-4.0)/0.2))
+Ben   en_ok 0 V=V(uvlo)*0.5*(1-tanh((V(on_off,gnd)-1.3)/0.1))
+Biq vin gnd I=5m*V(en_ok)+50u*V(uvlo)
+* Error amplifier with Type-II compensation & smooth ±3V clamp
+Bea 0 comp I=V(en_ok)*0.5m*tanh(({Vref}-V(fb,gnd))/0.01)
+Rcomp comp 0 100k
+Ccomp comp cz 20n
+Rzero cz   0  4k
+Chf   comp 0  500p
+Bch_b comp 0 I=5m*0.5*(1+tanh((V(comp)-3.0)/0.2))
+Bcl_b 0 comp I=5m*0.5*(1+tanh((-3.0-V(comp))/0.2))
+Bduty duty 0 V=0.02+0.90*0.5*(1+tanh(V(comp)/1.0))
+* Smooth 52 kHz triangle ramp
+Bramp ramp 0 V=0.5*(1+0.63661977*asin(0.98*sin(6.2831853*{fsw}*time)))
+Bdrv drv 0 V=V(en_ok)*0.5*(1+tanh((V(duty)-V(ramp))/0.02))
+* High-side NPN switch VIN -> OUT
+Bvds vdsp 0 V=0.5*((V(vin,out)-{Vsat})+sqrt((V(vin,out)-{Vsat})**2+0.01))
+Bsw vin out I=V(drv)*{Ilim}*tanh(V(vdsp)/({Ron}*{Ilim}))+V(vin,out)/10Meg
+Rout_pd out gnd 1Meg
+.ends TUX_RA_BUCK52
+
+.subckt LM2575-5.0 vin out gnd fb on_off
+X1 vin out gnd fb on_off TUX_RA_BUCK52 Vref=5.0 fsw=52k Ilim=1.5 Ron=0.25 Vsat=0.9
+.ends LM2575-5.0
+
+.subckt LM2575-ADJ vin out gnd fb on_off
+X1 vin out gnd fb on_off TUX_RA_BUCK52 Vref=1.23 fsw=52k Ilim=1.5 Ron=0.25 Vsat=0.9
+.ends LM2575-ADJ
+
+.subckt LM2576-5.0 vin out gnd fb on_off
+X1 vin out gnd fb on_off TUX_RA_BUCK52 Vref=5.0 fsw=52k Ilim=4.0 Ron=0.12 Vsat=0.9
+.ends LM2576-5.0
+
+.subckt LM2576-ADJ vin out gnd fb on_off
+X1 vin out gnd fb on_off TUX_RA_BUCK52 Vref=1.23 fsw=52k Ilim=4.0 Ron=0.12 Vsat=0.9
+.ends LM2576-ADJ
+
+* ============================================================================
+* 5. PWM Controllers: SG3525, UC2842, TL3845
+* ============================================================================
+
+* SG3525: Push-pull dual-output PWM controller (DIP-16)
+* Pins: INV NI SYNC OSC CT RT DISCH SS COMP SD OUTA GND VC OUTB VIN VREF
+.subckt SG3525 inv ni sync osc ct rt disch ss comp sd outa gnd vc outb vin vref
+Rinv  inv  gnd 10Meg
+Rni   ni   gnd 10Meg
+Rsync sync gnd 100k
+Rsd   sd   gnd 100k
+Rct   ct   gnd 10Meg
+Rcomp comp gnd 200k
+* UVLO (~7.5 V) and quiescent current (~14 mA)
+Buvlo uvlo 0 V=0.5*(1+tanh((V(vin,gnd)-7.5)/0.3))
+Biq vin gnd I=14m*V(uvlo)+0.5m*0.5*(1+tanh((V(vin,gnd)-2.0)/0.5))
+* Precision 5.1 V VREF (~50 mA limit)
+Bvref_t vref_t 0 V=5.1*V(uvlo)
+Bvref_r vref_r 0 V=0.05*tanh((V(vref_t)-V(vref,gnd))/(0.5*0.05))
+Bvref   vin vref I=0.5*(V(vref_r)+sqrt(V(vref_r)**2+1e-10))
+Rvref_pd vref gnd 10k
+Cvref_i  vref gnd 10p
+* Shutdown comparator (SD > 0.7 V disables outputs and discharges SS)
+Bsd_act sd_act 0 V=0.5*(1+tanh((V(sd,gnd)-0.7)/0.05))
+* Soft-start: 50 uA source into SS (clamped at 5.0 V), pulled low on shutdown or UVLO
+Bss_chg gnd ss I=50u*V(uvlo)*(1-V(sd_act))*0.5*(1+tanh((5.0-V(ss,gnd))/0.1))
+Bss_dis ss gnd I=(V(sd_act)+(1-V(uvlo)))*10m*tanh(0.5*(V(ss,gnd)+sqrt(V(ss,gnd)**2+1e-4))/0.2)
+Rss_pd  ss gnd 10Meg
+* Oscillator: RT held at 3.5 V; charging current = I(RT) charges CT from 0.9 V to 3.3 V
+Brt_v rt_s gnd V=3.5*V(uvlo)
+Vrt_i rt_s rt 0
+Bclk_d clk_d 0 V=V(uvlo)*0.5*(1+tanh((V(ct,gnd)-(3.3-2.4*V(clk)))/0.02))
+Rclk   clk_d clk 1k
+Cclk   clk   0   25p
+Bichg  ichg 0 V=0.5*(I(Vrt_i)+sqrt(I(Vrt_i)**2+1e-12))
+Bct_c  gnd ct I=V(uvlo)*(1-V(clk))*V(ichg)
+* Discharge transistor on DISCH pin (connect RD between CT and DISCH for dead time)
+Bvdis  vdisp 0 V=0.5*(V(disch,gnd)+sqrt(V(disch,gnd)**2+1e-4))
+Bdis   disch gnd I=V(uvlo)*V(clk)*15m*tanh(V(vdisp)/0.15)
+Rdis_p disch gnd 100k
+* Small fallback discharge on CT when clk=1 so oscillator runs even if DISCH is left open
+Bvct_p vctp 0 V=0.5*(V(ct,gnd)+sqrt(V(ct,gnd)**2+1e-4))
+Bct_d  ct gnd I=V(uvlo)*V(clk)*2m*tanh(V(vctp)/0.1)
+* OSC output pin (pulses HIGH during discharge / dead time)
+Bosc   osc_i gnd V=3.5*V(clk)
+Rosc   osc_i osc 200
+* Error amplifier (NI vs INV -> COMP, clamped to min(V(ss), 4.5 V))
+Bea    gnd comp I=V(uvlo)*2.0m*tanh((V(ni)-V(inv))/0.004)
+Bss_lm sslm 0 V=0.5*(V(ss,gnd)+4.5-sqrt((V(ss,gnd)-4.5)**2+1e-4))
+Bchi   chi 0 V=V(gnd)+V(sslm)
+Bclo   clo 0 V=V(gnd)+0.5
+Dchi   comp chi TUX_RA_DCLAMP
+Dclo   clo comp TUX_RA_DCLAMP
+Ccomp_i comp gnd 20p
+* PWM comparator: HIGH when V(comp,gnd) > V(ct,gnd), blanked during clk=1 (dead time) and SD
+Bpwm   pwm 0 V=V(uvlo)*(1-V(sd_act))*(1-V(clk))*0.5*(1+tanh((V(comp,gnd)-V(ct,gnd))/0.02))
+* Toggle flip-flop clocked by clk -> alternating OUTA and OUTB
+Bmst   mst_d 0 V=0.5*(1+tanh((V(clk)*(1-V(tog))+(1-V(clk))*V(mst)-0.5)/0.05))
+Rmst   mst_d mst 1k
+Cmst   mst   0   20p
+Btog   tog_d 0 V=0.5*(1+tanh(((1-V(clk))*V(mst)+V(clk)*V(tog)-0.5)/0.05))
+Rtog   tog_d tog 1k
+Ctog   tog   0   20p
+Bdrva_d drva_d 0 V=V(pwm)*V(tog)
+Rdrva   drva_d drva 1k
+Cdrva   drva   0    15p
+Bdrvb_d drvb_d 0 V=V(pwm)*(1-V(tog))
+Rdrvb   drvb_d drvb 1k
+Cdrvb   drvb   0    15p
+* Totem-pole outputs OUTA and OUTB powered from VC (~400 mA)
+Bvoha voha 0 V=0.5*((V(vc,outa)-1.5)+sqrt((V(vc,outa)-1.5)**2+0.01))
+Bvola vola 0 V=0.5*((V(outa,gnd)-0.2)+sqrt((V(outa,gnd)-0.2)**2+0.01))
+Boasrc vc   outa I=V(drva)*0.4*tanh(V(voha)/(5.0*0.4))
+Boasnk outa gnd  I=(1-V(drva))*0.4*tanh(V(vola)/(5.0*0.4))
+Routa  outa gnd  100k
+Couta  outa gnd  20p
+Bvohb vohb 0 V=0.5*((V(vc,outb)-1.5)+sqrt((V(vc,outb)-1.5)**2+0.01))
+Bvolb volb 0 V=0.5*((V(outb,gnd)-0.2)+sqrt((V(outb,gnd)-0.2)**2+0.01))
+Bobsrc vc   outb I=V(drvb)*0.4*tanh(V(vohb)/(5.0*0.4))
+Bobsnk outb gnd  I=(1-V(drvb))*0.4*tanh(V(volb)/(5.0*0.4))
+Routb  outb gnd  100k
+Coutb  outb gnd  20p
+.ends SG3525
+
+* Current-mode PWM controller core for UC2842 / TL3845
+* Pins (DIP-8): COMP VFB ISENSE RTCT GND OUT VCC VREF
+.subckt TUX_RA_UCX84X comp vfb isense rtct gnd out vcc vref params: Vuv_on=16.0 Vuv_off=10.0 half_duty=0
+Rvfb    vfb    gnd 10Meg
+Risense isense gnd 100k
+Rrtct   rtct   gnd 10Meg
+Rcomp   comp   gnd 10Meg
+Buv_d uv_d 0 V=0.5*(1+tanh((V(vcc,gnd)-({Vuv_on}-({Vuv_on}-{Vuv_off})*V(uvlo)))/0.15))
+Ruv   uv_d uvlo 1k
+Cuv   uvlo 0    100p
+Biq vcc gnd I=0.5m*0.5*(1+tanh((V(vcc,gnd)-2.0)/0.5))+10.5m*V(uvlo)
+Bvref_tgt vref_t 0 V=5.0*V(uvlo)*0.5*(1+tanh((V(vcc,gnd)-6.0)/0.3))
+Bvref_req vref_r 0 V=0.06*tanh((V(vref_t)-V(vref,gnd))/(0.5*0.06))
+Bvref_src vcc vref I=0.5*(V(vref_r)+sqrt(V(vref_r)**2+1e-10))
+Rvref_pd  vref gnd 10k
+Cvref_i   vref gnd 10p
+Bea gnd comp I=V(uvlo)*2.0m*tanh((0.5*V(vref,gnd)-V(vfb,gnd))/0.004)
+Bchi chi 0 V=V(gnd)+min(6.0,max(0.5,V(vcc,gnd)-1.0))
+Bclo clo 0 V=V(gnd)+0.3
+Dchi comp chi TUX_RA_DCLAMP
+Dclo clo comp TUX_RA_DCLAMP
+Cea  comp gnd 50p
+Bith0 ith0 0 V=0.5*(((V(comp,gnd)-1.4)/3.0)+sqrt(((V(comp,gnd)-1.4)/3.0)**2+1e-4))
+Bvith vith 0 V=0.5*(1.0+V(ith0)-sqrt((1.0-V(ith0))**2+1e-4))
+Bcmpi cmp_i 0 V=0.5*(1+tanh((V(isense,gnd)-V(vith))/0.01))
+Bclk_d clk_d 0 V=V(uvlo)*0.5*(1+tanh((V(rtct,gnd)-(2.8-1.7*V(clk)))/0.02))
+Rclk   clk_d clk 1k
+Cclk   clk   0   30p
+Bvrtct vrt_p 0 V=0.5*(V(rtct,gnd)+sqrt(V(rtct,gnd)**2+1e-4))
+Bdis   rtct gnd I=V(uvlo)*V(clk)*8.3m*tanh(V(vrt_p)/0.15)
+Bseff seff 0 V=V(clk)*(1-V(cmp_i))
+Breff reff 0 V=V(cmp_i)+(1-V(uvlo))
+Bq    q_d  0 V=0.5*(1+tanh((0.38-(V(reff)+V(qb)))/0.05))
+Bqb   qb_d 0 V=0.5*(1+tanh((0.42-(V(seff)+V(q)))/0.05))
+Rq1   q_d  q  1k
+Cq1   q    0  15p
+Rqb   qb_d qb 1k
+Cqb   qb   0  15p
+Bmst  mst_d 0 V=0.5*(1+tanh((V(clk)*(1-V(tog))+(1-V(clk))*V(mst)-0.5)/0.05))
+Rmst  mst_d mst 1k
+Cmst  mst   0   20p
+Btog  tog_d 0 V=0.5*(1+tanh(((1-V(clk))*V(mst)+V(clk)*V(tog)-0.5)/0.05))
+Rtog  tog_d tog 1k
+Ctog  tog   0   20p
+Ben   oen_d 0 V=V(uvlo)*(1-V(clk))*V(q)*({half_duty}*V(tog)+(1-{half_duty}))
+Ren   oen_d oen 1k
+Cen   oen   0   15p
+Bvoh  voh 0 V=0.5*((V(vcc,out)-1.4)+sqrt((V(vcc,out)-1.4)**2+0.01))
+Bvol  vol 0 V=0.5*((V(out,gnd)-0.2)+sqrt((V(out,gnd)-0.2)**2+0.01))
+Bosrc vcc out I=V(oen)*1.0*tanh(V(voh)/(8.0*1.0))
+Bosnk out gnd I=(1-V(oen))*1.0*tanh(V(vol)/(6.0*1.0))
+Rout_pd out gnd 100k
+.ends TUX_RA_UCX84X
+
+.subckt UC2842 comp vfb isense rtct gnd out vcc vref
+X1 comp vfb isense rtct gnd out vcc vref TUX_RA_UCX84X Vuv_on=16.0 Vuv_off=10.0 half_duty=0
+.ends UC2842
+
+.subckt TL3845 comp vfb isense rtct gnd out vcc vref
+X1 comp vfb isense rtct gnd out vcc vref TUX_RA_UCX84X Vuv_on=8.4 Vuv_off=7.6 half_duty=1
+.ends TL3845
+
+* ============================================================================
+* 6. Microprocessor Supervisors: MAX705, MAX706, MAX813
+* Pins: MR VCC GND PFI PFO WDI RESET_B(or RESET) WDO
+* ============================================================================
+.subckt TUX_RA_MAX70X mr vcc gnd pfi pfo wdi rst wdo params: Vth=4.65 active_high=0
+* Internal 50k pull-up on MR, high-Z on PFI and WDI
+Rmr  vcc mr  50k
+Rpfi pfi gnd 10Meg
+Rwdi wdi gnd 10Meg
+Biq  vcc gnd I=200u*0.5*(1+tanh((V(vcc,gnd)-1.2)/0.2))
+* Supply threshold detector (vcc_low = 1 when VCC < Vth)
+Bvlow vcc_low 0 V=0.5*(1-tanh((V(vcc,gnd)-{Vth})/0.02))
+* Manual reset detector (mr_low = 1 when MR < 0.8 V)
+Bmlow mr_low  0 V=0.5*(1-tanh((V(mr,gnd)-0.8)/0.05))
+* Combined reset asserted state (1 = in reset, 0 = normal)
+Brst_d rst_d 0 V=1-(1-V(vcc_low))*(1-V(mr_low))
+Rrst   rst_d rst_a 1k
+Crst   rst_a 0     10n
+* Reset output (push-pull between GND and VCC)
+Brst_o rst_i gnd V=V(vcc,gnd)*({active_high}*V(rst_a)+(1-{active_high})*(1-V(rst_a)))
+Rrst_o rst_i rst 100
+* Power-fail comparator: PFO goes LOW when PFI < 1.25 V, HIGH (VCC) when PFI > 1.25 V
+Bpfo_i pfo_i gnd V=V(vcc,gnd)*0.5*(1+tanh((V(pfi,gnd)-1.25)/0.015))
+Rpfo_o pfo_i pfo 100
+* Watchdog output WDO: HIGH when VCC > Vth, LOW when VCC < Vth
+Bwdo_i wdo_i gnd V=V(vcc,gnd)*(1-V(vcc_low))
+Rwdo_o wdo_i wdo 100
+.ends TUX_RA_MAX70X
+
+.subckt MAX705 mr vcc gnd pfi pfo wdi reset_b wdo
+X1 mr vcc gnd pfi pfo wdi reset_b wdo TUX_RA_MAX70X Vth=4.65 active_high=0
+.ends MAX705
+
+.subckt MAX706 mr vcc gnd pfi pfo wdi reset_b wdo
+X1 mr vcc gnd pfi pfo wdi reset_b wdo TUX_RA_MAX70X Vth=4.40 active_high=0
+.ends MAX706
+
+.subckt MAX813 mr vcc gnd pfi pfo wdi reset wdo
+X1 mr vcc gnd pfi pfo wdi reset wdo TUX_RA_MAX70X Vth=4.65 active_high=1
+.ends MAX813
+
+* ============================================================================
+* 7. LM3914 10-LED Dot/Bar Linear Display Driver
+* Pins: VCC GND SIG RLO RHI REFOUT MODE LED1 LED2 LED3 LED4 LED5 LED6 LED7 LED8 LED9 LED10
+* ============================================================================
+.subckt LM3914 vcc gnd sig rlo rhi refout mode led1 led2 led3 led4 led5 led6 led7 led8 led9 led10 params: Iled=10m
+Rsig  sig  gnd 10Meg
+Rmode mode gnd 100k
+Biq   vcc  gnd I=2.5m*0.5*(1+tanh((V(vcc,gnd)-2.5)/0.2))
+Buv   uv   0   V=0.5*(1+tanh((V(vcc,gnd)-2.5)/0.2))
+* Precision 1.25 V REFOUT (~10 mA capability)
+Bref_t reft 0 V=1.25*V(uv)
+Bref_r refr 0 V=0.015*tanh((V(reft)-V(refout,gnd))/(1.0*0.015))
+Bref_s vcc refout I=0.5*(V(refr)+sqrt(V(refr)**2+1e-12))
+Rref_p refout gnd 100k
+* 10-resistor linear ladder (10 x 1k = 10k) between RLO and RHI
+R1  rlo t1  1k
+R2  t1  t2  1k
+R3  t2  t3  1k
+R4  t3  t4  1k
+R5  t4  t5  1k
+R6  t5  t6  1k
+R7  t6  t7  1k
+R8  t7  t8  1k
+R9  t8  t9  1k
+R10 t9  rhi 1k
+* Bar mode when V(mode,gnd) > V(vcc,gnd) - 0.6 V, Dot mode otherwise
+Bbar bar 0 V=0.5*(1+tanh((V(mode,gnd)-(V(vcc,gnd)-0.6))/0.1))
+* 10 comparators
+Bc1  c1  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t1))/0.005))
+Bc2  c2  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t2))/0.005))
+Bc3  c3  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t3))/0.005))
+Bc4  c4  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t4))/0.005))
+Bc5  c5  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t5))/0.005))
+Bc6  c6  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t6))/0.005))
+Bc7  c7  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t7))/0.005))
+Bc8  c8  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t8))/0.005))
+Bc9  c9  0 V=V(uv)*0.5*(1+tanh((V(sig)-V(t9))/0.005))
+Bc10 c10 0 V=V(uv)*0.5*(1+tanh((V(sig)-V(rhi))/0.005))
+* Open-collector regulated LED current sinks (Bar: c_k; Dot: c_k * (1 - c_{k+1}))
+Bl1  led1  gnd I=(V(bar)*V(c1)+(1-V(bar))*V(c1)*(1-V(c2)))*{Iled}*tanh(0.5*(V(led1,gnd)+sqrt(V(led1,gnd)**2+1e-4))/0.2)+V(led1,gnd)/10Meg
+Bl2  led2  gnd I=(V(bar)*V(c2)+(1-V(bar))*V(c2)*(1-V(c3)))*{Iled}*tanh(0.5*(V(led2,gnd)+sqrt(V(led2,gnd)**2+1e-4))/0.2)+V(led2,gnd)/10Meg
+Bl3  led3  gnd I=(V(bar)*V(c3)+(1-V(bar))*V(c3)*(1-V(c4)))*{Iled}*tanh(0.5*(V(led3,gnd)+sqrt(V(led3,gnd)**2+1e-4))/0.2)+V(led3,gnd)/10Meg
+Bl4  led4  gnd I=(V(bar)*V(c4)+(1-V(bar))*V(c4)*(1-V(c5)))*{Iled}*tanh(0.5*(V(led4,gnd)+sqrt(V(led4,gnd)**2+1e-4))/0.2)+V(led4,gnd)/10Meg
+Bl5  led5  gnd I=(V(bar)*V(c5)+(1-V(bar))*V(c5)*(1-V(c6)))*{Iled}*tanh(0.5*(V(led5,gnd)+sqrt(V(led5,gnd)**2+1e-4))/0.2)+V(led5,gnd)/10Meg
+Bl6  led6  gnd I=(V(bar)*V(c6)+(1-V(bar))*V(c6)*(1-V(c7)))*{Iled}*tanh(0.5*(V(led6,gnd)+sqrt(V(led6,gnd)**2+1e-4))/0.2)+V(led6,gnd)/10Meg
+Bl7  led7  gnd I=(V(bar)*V(c7)+(1-V(bar))*V(c7)*(1-V(c8)))*{Iled}*tanh(0.5*(V(led7,gnd)+sqrt(V(led7,gnd)**2+1e-4))/0.2)+V(led7,gnd)/10Meg
+Bl8  led8  gnd I=(V(bar)*V(c8)+(1-V(bar))*V(c8)*(1-V(c9)))*{Iled}*tanh(0.5*(V(led8,gnd)+sqrt(V(led8,gnd)**2+1e-4))/0.2)+V(led8,gnd)/10Meg
+Bl9  led9  gnd I=(V(bar)*V(c9)+(1-V(bar))*V(c9)*(1-V(c10)))*{Iled}*tanh(0.5*(V(led9,gnd)+sqrt(V(led9,gnd)**2+1e-4))/0.2)+V(led9,gnd)/10Meg
+Bl10 led10 gnd I=V(c10)*{Iled}*tanh(0.5*(V(led10,gnd)+sqrt(V(led10,gnd)**2+1e-4))/0.2)+V(led10,gnd)/10Meg
+.ends LM3914
+
+* ============================================================================
+* 8. MSGEQ7 7-Band Graphic Equalizer Display Filter IC
+* Pins (DIP-8): VDD VSS OUT STROBE IN GND_REF RESET CKIN
+* Bands: 63 Hz, 160 Hz, 400 Hz, 1 kHz, 2.5 kHz, 6.25 kHz, 16 kHz
+* ============================================================================
+.subckt TUX_RA_EQBAND in_sig env_out params: f0=1000 Q=6 Gain=10
+* Passive series RLC bandpass filter (R=1k, L=Q*R/(2*pi*f0), C=1/(2*pi*f0*Q*R))
+Edrv drv 0 in_sig 0 {Gain}
+Lbp  drv n1 {Q*1000/(6.2831853*f0)}
+Cbp  n1  bp {1/(6.2831853*f0*Q*1000)}
+Rbp  bp  0  1000
+* Smooth peak/envelope detector (fast attack, smooth decay, clamped 0..4.5 V)
+Babs absv 0 V=sqrt(V(bp)**2+1e-6)
+Bchg 0 env_out I=0.5*((V(absv)-V(env_out))+sqrt((V(absv)-V(env_out))**2+1e-4))/200
+Rdec env_out 0 10k
+Cenv env_out 0 0.5u
+.ends TUX_RA_EQBAND
+
+.subckt MSGEQ7 vdd vss out strobe in gnd_ref reset ckin
+Rin    in     gnd_ref 1Meg
+Rstb   strobe vss     1Meg
+Rrst   reset  vss     1Meg
+Rckin  ckin   vss     100k
+Biq    vdd    vss     I=1.0m*0.5*(1+tanh((V(vdd,vss)-2.5)/0.3))
+Buv    uv     0       V=0.5*(1+tanh((V(vdd,vss)-2.5)/0.3))
+* Internal mid-supply virtual ground GND_REF = VDD/2
+Bgref  gref_i vss V=0.5*V(vdd,vss)
+Rgref  gref_i gnd_ref 10k
+* AC-coupled input signal relative to GND_REF
+Bsig   sig 0 V=V(in,gnd_ref)*V(uv)
+* 7 resonant bandpass channels + envelope detectors
+Xb0 sig env0 TUX_RA_EQBAND f0=63    Q=6 Gain=8
+Xb1 sig env1 TUX_RA_EQBAND f0=160   Q=6 Gain=8
+Xb2 sig env2 TUX_RA_EQBAND f0=400   Q=6 Gain=8
+Xb3 sig env3 TUX_RA_EQBAND f0=1000  Q=6 Gain=8
+Xb4 sig env4 TUX_RA_EQBAND f0=2500  Q=6 Gain=8
+Xb5 sig env5 TUX_RA_EQBAND f0=6250  Q=6 Gain=8
+Xb6 sig env6 TUX_RA_EQBAND f0=16000 Q=6 Gain=8
+* Control logic: RESET (active HIGH) sets band=0; falling edge of STROBE steps 0->1->..->6->0
+Brst   rst    0 V=0.5*(1+tanh((V(reset,vss)-2.0)/0.2))
+* Non-overlapping 2-phase clocks from STROBE so master & slave never overlap on slow edges
+Bstbhi stb_hi 0 V=0.5*(1+tanh((V(strobe,vss)-2.8)/0.1))
+Bstblo stb_lo 0 V=0.5*(1-tanh((V(strobe,vss)-1.2)/0.1))
+* 7-stage one-hot master-slave ring counter (master tracks on STROBE>2.8V, slave updates on STROBE<1.2V)
+Bm0 m0_d 0 V=V(rst)+(1-V(rst))*0.5*(1+tanh((V(stb_hi)*V(s6)+(1-V(stb_hi))*V(m0)-0.5)/0.05))
+Bm1 m1_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_hi)*V(s0)+(1-V(stb_hi))*V(m1)-0.5)/0.05))
+Bm2 m2_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_hi)*V(s1)+(1-V(stb_hi))*V(m2)-0.5)/0.05))
+Bm3 m3_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_hi)*V(s2)+(1-V(stb_hi))*V(m3)-0.5)/0.05))
+Bm4 m4_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_hi)*V(s3)+(1-V(stb_hi))*V(m4)-0.5)/0.05))
+Bm5 m5_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_hi)*V(s4)+(1-V(stb_hi))*V(m5)-0.5)/0.05))
+Bm6 m6_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_hi)*V(s5)+(1-V(stb_hi))*V(m6)-0.5)/0.05))
+Rm0 m0_d m0 1k
+Cm0 m0   0  1n
+Rm1 m1_d m1 1k
+Cm1 m1   0  1n
+Rm2 m2_d m2 1k
+Cm2 m2   0  1n
+Rm3 m3_d m3 1k
+Cm3 m3   0  1n
+Rm4 m4_d m4 1k
+Cm4 m4   0  1n
+Rm5 m5_d m5 1k
+Cm5 m5   0  1n
+Rm6 m6_d m6 1k
+Cm6 m6   0  1n
+Bs0 s0_d 0 V=V(rst)+(1-V(rst))*0.5*(1+tanh((V(stb_lo)*V(m0)+(1-V(stb_lo))*V(s0)-0.5)/0.05))
+Bs1 s1_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_lo)*V(m1)+(1-V(stb_lo))*V(s1)-0.5)/0.05))
+Bs2 s2_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_lo)*V(m2)+(1-V(stb_lo))*V(s2)-0.5)/0.05))
+Bs3 s3_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_lo)*V(m3)+(1-V(stb_lo))*V(s3)-0.5)/0.05))
+Bs4 s4_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_lo)*V(m4)+(1-V(stb_lo))*V(s4)-0.5)/0.05))
+Bs5 s5_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_lo)*V(m5)+(1-V(stb_lo))*V(s5)-0.5)/0.05))
+Bs6 s6_d 0 V=(1-V(rst))*0.5*(1+tanh((V(stb_lo)*V(m6)+(1-V(stb_lo))*V(s6)-0.5)/0.05))
+Rs0 s0_d s0 1k
+Cs0 s0   0  1n
+Rs1 s1_d s1 1k
+Cs1 s1   0  1n
+Rs2 s2_d s2 1k
+Cs2 s2   0  1n
+Rs3 s3_d s3 1k
+Cs3 s3   0  1n
+Rs4 s4_d s4 1k
+Cs4 s4   0  1n
+Rs5 s5_d s5 1k
+Cs5 s5   0  1n
+Rs6 s6_d s6 1k
+Cs6 s6   0  1n
+* Multiplexed output (clamped below VDD - 0.5 V)
+Bmux mux_raw 0 V=V(s0)*V(env0)+V(s1)*V(env1)+V(s2)*V(env2)+V(s3)*V(env3)+V(s4)*V(env4)+V(s5)*V(env5)+V(s6)*V(env6)
+Bvmax vmax 0 V=0.5*((V(vdd,vss)-0.5)+sqrt((V(vdd,vss)-0.5)**2+0.01))
+Bout_i out_i vss V=V(uv)*0.5*(V(mux_raw)+V(vmax)-sqrt((V(mux_raw)-V(vmax))**2+0.01))
+Rout out_i out 100
+.ends MSGEQ7
+
+* ============================================================================
+* 9. Sensors: A3144 (Hall-Effect Switch) & DS18B20 (1-Wire Temp Sensor)
+* ============================================================================
+
+* A3144: Hall-effect switch sensor (VCC GND OUT B_MT)
+* B_MT voltage represents magnetic flux density in mT (1 V = 1 mT).
+* Open-collector OUT pulls LOW when B_MT > 10 mT, releases when B_MT < 7 mT (3 mT hysteresis).
+.subckt A3144 vcc gnd out b_mt params: Bop=10.0 Bhys=3.0 Isink=25m Ron=10
+Rbmt b_mt gnd 10Meg
+Buv  uv   0   V=0.5*(1+tanh((V(vcc,gnd)-4.0)/0.25))
+Biq  vcc  gnd I=4.5m*V(uv)
+* Smooth hysteretic latch: operates at Bop (10 mT), releases at Bop - Bhys (7 mT)
+Bsw_d sw_d 0 V=V(uv)*0.5*(1+tanh((V(b_mt,gnd)-({Bop}-{Bhys}*V(sw)))/0.15))
+Rsw   sw_d sw 1k
+Csw   sw   0  100p
+* Open-collector output sink (Vsat ~ 0.2 V at 20 mA, Isink ~ 25 mA)
+Bvpos vpos 0 V=0.5*(V(out,gnd)+sqrt(V(out,gnd)**2+1e-6))
+Bout  out gnd I=V(sw)*{Isink}*tanh(V(vpos)/({Ron}*{Isink}))+V(out,gnd)/100Meg
+.ends A3144
+
+* DS18B20: 1-Wire digital temperature sensor behavioural interface (VDD DQ GND TEMP_C)
+* TEMP_C voltage represents temperature in degC (e.g. 25 V = 25 degC).
+* Detects a master reset pulse (DQ held LOW >= ~350 us) and responds after ~30 us
+* with an open-drain presence pulse whose duration (65..220 us, 100 us at 25 C)
+* and supply current vary smoothly with TEMP_C.
+.subckt DS18B20 vdd dq gnd temp_c
+Rtemp temp_c gnd 10Meg
+Buv   uv     0   V=0.5*(1+tanh((V(vdd,gnd)-2.7)/0.2))
+* Temperature-dependent active supply current (~1.0 mA at 25 C, +2 uA/degC)
+Btcl  tcl    0   V=0.5*((V(temp_c,gnd)+55)+sqrt((V(temp_c,gnd)+55)**2+1))-55
+Biq   vdd    gnd I=V(uv)*(1.0m+2u*V(tcl))
+* Detect external LOW on DQ (blanked once master releases after reset until presence finishes)
+Bdqlo dqlo   0   V=0.5*(1-tanh((V(dq,gnd)-0.8)/0.1))
+Bext  extlo  0   V=V(dqlo)*(1-V(rel))
+* Reset-pulse integrator: charges toward 1 when extlo=1 (tau=200u), decays when extlo=0 (tau=200u)
+Barm_v arm_v 0 V=V(uv)*V(extlo)
+Rarm   arm_v arm 200k
+Carm   arm   0   1n
+* Temperature-dependent lower window threshold for presence pulse width:
+* T_pres = clamp(100u + 1u*(T - 25), 65u, 220u); V_lo = 0.76 * exp(-T_pres / 200u)
+Btpr0  tpr0  0   V=100u+1u*(V(temp_c,gnd)-25)
+Btpr1  tpr1  0   V=0.5*((V(tpr0)-65u)+sqrt((V(tpr0)-65u)**2+1e-12))+65u
+Btpr   tpr   0   V=0.5*(V(tpr1)+220u-sqrt((V(tpr1)-220u)**2+1e-12))
+Bvlo   vlo   0   V=0.76*exp(-V(tpr)/200u)
+* Armed latch: sets when arm > 0.82 (reset >= 340 us), clears when arm < vlo - 0.08
+Blat_d lat_d 0 V=V(uv)*0.5*(1+tanh((V(arm)-(0.82-(0.82-(V(vlo)-0.08))*V(lat)))/0.015))
+Rlat   lat_d lat 1k
+Clat   lat   0   1n
+* Release latch: sets when lat=1 and master releases DQ (dqlo=0), holds until lat clears
+Brel_d rel_d 0 V=V(lat)*0.5*(1+tanh(((1-V(dqlo))+V(rel)-0.5)/0.05))
+Rrel   rel_d rel 1k
+Crel   rel   0   1n
+* Presence pulse fires after release while arm decays through [vlo, 0.76]
+Bpres  pres_d 0 V=V(uv)*V(rel)*0.5*(1+tanh((0.76-V(arm))/0.012))*0.5*(1+tanh((V(arm)-V(vlo))/0.012))
+Rpres  pres_d pres 1k
+Cpres  pres   0    1n
+* Open-drain pull-down on DQ during presence pulse (Isink = 10 mA, Ron = 20 ohm)
+Bvdq   vdqp 0 V=0.5*(V(dq,gnd)+sqrt(V(dq,gnd)**2+1e-4))
+Bdq    dq gnd I=V(pres)*10m*tanh(V(vdqp)/(20*10m))+V(dq,gnd)/100Meg
+Cdq    dq gnd 30p
+.ends DS18B20

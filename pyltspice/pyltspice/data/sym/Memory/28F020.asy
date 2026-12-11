@@ -1,0 +1,61 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -96 -144 96 144
+WINDOW 0 0 -160 Center 2
+WINDOW 3 0 160 Center 2
+SYMATTR Value 28F020
+SYMATTR Prefix X
+SYMATTR SpiceModel 28F020
+SYMATTR ModelFile tuxspice_robotistan_interface.lib
+SYMATTR Description 2-Mbit parallel Flash memory bus-level behavioural model (tri-state D0..D7). TuxSpice model.
+PIN -96 -96 LEFT 8
+PINATTR PinName CE_B
+PINATTR SpiceOrder 1
+PIN -96 -64 LEFT 8
+PINATTR PinName OE_B
+PINATTR SpiceOrder 2
+PIN -96 -32 LEFT 8
+PINATTR PinName WE_B
+PINATTR SpiceOrder 3
+PIN -96 0 LEFT 8
+PINATTR PinName A0
+PINATTR SpiceOrder 4
+PIN -96 32 LEFT 8
+PINATTR PinName A1
+PINATTR SpiceOrder 5
+PIN -96 64 LEFT 8
+PINATTR PinName A2
+PINATTR SpiceOrder 6
+PIN -96 96 LEFT 8
+PINATTR PinName A3
+PINATTR SpiceOrder 7
+PIN 96 -112 RIGHT 8
+PINATTR PinName D0
+PINATTR SpiceOrder 8
+PIN 96 -80 RIGHT 8
+PINATTR PinName D1
+PINATTR SpiceOrder 9
+PIN 96 -48 RIGHT 8
+PINATTR PinName D2
+PINATTR SpiceOrder 10
+PIN 96 -16 RIGHT 8
+PINATTR PinName D3
+PINATTR SpiceOrder 11
+PIN 96 16 RIGHT 8
+PINATTR PinName D4
+PINATTR SpiceOrder 12
+PIN 96 48 RIGHT 8
+PINATTR PinName D5
+PINATTR SpiceOrder 13
+PIN 96 80 RIGHT 8
+PINATTR PinName D6
+PINATTR SpiceOrder 14
+PIN 96 112 RIGHT 8
+PINATTR PinName D7
+PINATTR SpiceOrder 15
+PIN 0 -144 TOP 8
+PINATTR PinName VCC
+PINATTR SpiceOrder 16
+PIN 0 144 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 17

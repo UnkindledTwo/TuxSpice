@@ -193,9 +193,11 @@ class FlagItem(SchItem):
         self.setZValue(3)
         self.free_dir = free_dir
         path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
         if f.name == "0":
             path.addPolygon(QPolygonF([QPointF(f.x - 16, f.y), QPointF(f.x + 16, f.y),
                                        QPointF(f.x, f.y + 16), QPointF(f.x - 16, f.y)]))
+            path.addRect(QRectF(f.x - 6, f.y - 6, 12, 12))
             self._text = None
         else:
             just, dx, dy = {"up": ("Bottom", 0, -self.GAP), "down": ("Top", 0, self.GAP),
@@ -206,11 +208,13 @@ class FlagItem(SchItem):
             frame = TextFrame.from_just(just)
             self._text = (f.x + dx, f.y + dy, frame, 2, f.name)
             r = text_bounds(*self._text)
-            path.addRect(r)
+            hit_r = r.adjusted(-4, -4, 4, 4)
+            anchor_r = QRectF(f.x - 6, f.y - 6, 12, 12)
+            path.addRect(hit_r.united(anchor_r))
             if f.iopin:
                 path.addPath(self._port_outline(r))
-            path.moveTo(f.x, f.y)
         self._path = _stroke(path)
+        self._path.setFillRule(Qt.WindingFill)
         self._bounds = self._path.boundingRect().adjusted(-4, -4, 4, 4)
 
     def _port_outline(self, r: QRectF) -> QPainterPath:

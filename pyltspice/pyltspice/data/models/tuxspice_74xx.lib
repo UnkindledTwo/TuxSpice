@@ -1,0 +1,106 @@
+* TuxSpice 74HC/74LS logic and CD4007 complementary MOSFET behavioural/transistor models.
+* Written for ngspice: smooth C-infinity behavioural equations (74HC/74LS) and Level-1
+* complementary MOSFETs (CD4007) for clean DC and transient convergence.
+* Multi-gate packages (quad/hex) are one gate per subcircuit (place one symbol per section).
+*
+* Subcircuits:
+*   74HC00  (A B Y VCC GND)   Quad 2-input NAND gate (CMOS, 2-6 V, ~8 ns, Rout ~50 ohm)
+*   74HC02  (A B Y VCC GND)   Quad 2-input NOR gate  (CMOS, 2-6 V, ~8 ns, Rout ~50 ohm)
+*   74HC04  (A Y VCC GND)     Hex inverter           (CMOS, 2-6 V, ~8 ns, Rout ~50 ohm)
+*   74LS00  (A B Y VCC GND)   Quad 2-input NAND gate (TTL, Vt ~1.4 V, Voh ~3.4 V, Vol ~0.2 V, ~10 ns)
+*   74LS02  (A B Y VCC GND)   Quad 2-input NOR gate  (TTL, Vt ~1.4 V, Voh ~3.4 V, Vol ~0.2 V, ~10 ns)
+*   74LS04  (A Y VCC GND)     Hex inverter           (TTL, Vt ~1.4 V, Voh ~3.4 V, Vol ~0.2 V, ~10 ns)
+*   CD4007  (A Y VDD VSS)     Complementary MOSFET inverter/pair (3-15 V, real NMOS+PMOS stage)
+*   CD4007UB (A Y VDD VSS)    Alias for CD4007
+
+* ---- 74HC internal building blocks (supply-tracking CMOS, 2-6 V) ----
+
+.subckt TUX_74HC_IN in out vcc gnd
+Rin in gnd 100Meg
+B1 out 0 V=0.5*(1+tanh(((V(in,gnd)/max(1,V(vcc,gnd)))-0.5)/0.04))
+.ends TUX_74HC_IN
+
+.subckt TUX_74HC_OUT in out vcc gnd params: Rout=50 tau=11n
+R1 in d 1k
+C1 d 0 {tau/1k}
+B1 oi 0 V=V(gnd)+V(d)*V(vcc,gnd)
+Ro oi out {Rout}
+.ends TUX_74HC_OUT
+
+* ---- 74LS internal building blocks (TTL thresholds, Vt ~1.4 V, Voh ~3.4 V, Vol ~0.2 V) ----
+
+.subckt TUX_74LS_IN in out vcc gnd
+* Weak TTL pull-up so open inputs read HIGH without loading driven sources
+Rin in vcc 50k
+B1 out 0 V=0.5*(1+tanh((V(in,gnd)-1.4)/0.12))
+.ends TUX_74LS_IN
+
+.subckt TUX_74LS_OUT in out vcc gnd params: Rout=60 tau=14n
+R1 in d 1k
+C1 d 0 {tau/1k}
+* At VCC=5 V: Vol = 0.2 V, Voh = 3.4 V
+B1 oi 0 V=V(gnd)+min(0.2,max(0,V(vcc,gnd)))+V(d)*max(0,V(vcc,gnd)-1.8)
+Ro oi out {Rout}
+.ends TUX_74LS_OUT
+
+* ---- 74HC series ----
+
+.subckt 74HC00 a b y vcc gnd
+Xa a an vcc gnd TUX_74HC_IN
+Xb b bn vcc gnd TUX_74HC_IN
+Bg yn 0 V=1-V(an)*V(bn)
+Xo yn y vcc gnd TUX_74HC_OUT Rout=50 tau=11n
+.ends 74HC00
+
+.subckt 74HC02 a b y vcc gnd
+Xa a an vcc gnd TUX_74HC_IN
+Xb b bn vcc gnd TUX_74HC_IN
+Bg yn 0 V=(1-V(an))*(1-V(bn))
+Xo yn y vcc gnd TUX_74HC_OUT Rout=50 tau=11n
+.ends 74HC02
+
+.subckt 74HC04 a y vcc gnd
+Xa a an vcc gnd TUX_74HC_IN
+Bg yn 0 V=1-V(an)
+Xo yn y vcc gnd TUX_74HC_OUT Rout=50 tau=11n
+.ends 74HC04
+
+* ---- 74LS series ----
+
+.subckt 74LS00 a b y vcc gnd
+Xa a an vcc gnd TUX_74LS_IN
+Xb b bn vcc gnd TUX_74LS_IN
+Bg yn 0 V=1-V(an)*V(bn)
+Xo yn y vcc gnd TUX_74LS_OUT Rout=60 tau=14n
+.ends 74LS00
+
+.subckt 74LS02 a b y vcc gnd
+Xa a an vcc gnd TUX_74LS_IN
+Xb b bn vcc gnd TUX_74LS_IN
+Bg yn 0 V=(1-V(an))*(1-V(bn))
+Xo yn y vcc gnd TUX_74LS_OUT Rout=60 tau=14n
+.ends 74LS02
+
+.subckt 74LS04 a y vcc gnd
+Xa a an vcc gnd TUX_74LS_IN
+Bg yn 0 V=1-V(an)
+Xo yn y vcc gnd TUX_74LS_OUT Rout=60 tau=14n
+.ends 74LS04
+
+* ---- CD4007 complementary MOSFET inverter/pair: A Y VDD VSS ----
+* Models one matched PMOS+NMOS complementary pair (drain tied to Y, gate tied to A,
+* PMOS source/bulk to VDD, NMOS source/bulk to VSS). Suitable for both digital CMOS
+* inversion and linear CMOS amplifier applications (3-15 V).
+
+.model TUX_CD4007_N NMOS(LEVEL=1 VTO=1.4 KP=600u LAMBDA=0.02 CBD=5p CBS=5p CGSO=5p CGDO=5p)
+.model TUX_CD4007_P PMOS(LEVEL=1 VTO=-1.4 KP=600u LAMBDA=0.02 CBD=5p CBS=5p CGSO=5p CGDO=5p)
+
+.subckt CD4007 a y vdd vss
+Mp y a vdd vdd TUX_CD4007_P
+Mn y a vss vss TUX_CD4007_N
+Rin a vss 1G
+.ends CD4007
+
+.subckt CD4007UB a y vdd vss
+X1 a y vdd vss CD4007
+.ends CD4007UB

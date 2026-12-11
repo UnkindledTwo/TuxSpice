@@ -1,0 +1,584 @@
+* TuxSpice Robotistan 74HC/74LS/CD4000/Shift-Register Logic IC behavioural models.
+* Written for ngspice: smooth C-infinity behavioural equations for clean DC and transient
+* convergence, self-contained (internal helper subcircuits prefixed TUX_RL_ to avoid
+* colliding with tuxspice_74xx.lib, tuxspice_cd4000.lib, or tuxspice_logic_ext.lib).
+*
+* Subcircuits:
+*   74LS06    (A Y VCC GND)                                             Hex inverter buffer/driver, open-collector HV
+*   74LS11    (A B C Y VCC GND)                                         Triple 3-input AND gate (TTL)
+*   74LS86    (A B Y VCC GND)                                           Quad 2-input XOR gate (TTL)
+*   74HC20    (A B C D Y VCC GND)                                       Dual 4-input NAND gate (CMOS)
+*   74HC367   (A OE_B Y VCC GND)                                        Hex bus buffer with 3-state output (CMOS)
+*   74HC153   (I0 I1 I2 I3 S0 S1 OE_B Y VCC GND)                        Dual 4-to-1 data selector/mux (CMOS)
+*   74HC283   (A0..A3 B0..B3 C0 S0..S3 C4 VCC GND)                      4-bit binary full adder with fast carry (CMOS)
+*   74LS76    (J K CLK PRE_B CLR_B Q Q_B VCC GND)                       Dual JK flip-flop, falling-edge (TTL)
+*   74HC76    (J K CLK PRE_B CLR_B Q Q_B VCC GND)                       Dual JK flip-flop, falling-edge (CMOS)
+*   74HC193   (CPU CPD PL_B MR D0..D3 Q0..Q3 TCU_B TCD_B VCC GND)       4-bit sync binary up/down counter (CMOS)
+*   74HC393   (CP_B MR Q0..Q3 VCC GND)                                  Dual 4-bit binary ripple counter (CMOS)
+*   74LS90    (CKA CKB R01 R02 R91 R92 QA QB QC QD VCC GND)             Decade (divide-by-10) ripple counter (TTL)
+*   74LS47    (A B C D LT_B RBI_B BI_B SA..SG VCC GND)                  BCD to 7-seg decoder, active-L open-collector (TTL)
+*   CD4027B / CD4027 (J K CLK SET RST Q Q_B VDD VSS)                    Dual JK flip-flop, rising-edge (3-15 V CMOS)
+*   CD4015B / CD4015 (D CLK RST Q0..Q3 VDD VSS)                         Dual 4-stage static shift register (3-15 V CMOS)
+*   CD4511B / CD4511 (A B C D LT_B BL_B LE SA..SG VDD VSS)              BCD to 7-seg latch/decoder, active-H (3-15 V CMOS)
+*   NPIC6C595 (SER SRCLK RCLK OE_B SRCLR_B Q0..Q7 QH_P VCC GND)         8-bit SIPO power shift register, open-drain DMOS
+
+* ============================================================================
+* Internal building blocks
+* ============================================================================
+
+* 74HC CMOS input slicer (supply-tracking Vt = 0.5 * VCC)
+.subckt TUX_RL_HC_IN in out vcc gnd
+Rin in gnd 100Meg
+B1 out 0 V=0.5*(1+tanh(((V(in,gnd)/max(1,V(vcc,gnd)))-0.5)/0.04))
+.ends TUX_RL_HC_IN
+
+* 74HC push-pull output driver
+.subckt TUX_RL_HC_OUT in out vcc gnd params: Rout=50 tau=11n
+R1 in d 1k
+C1 d 0 {tau/1k}
+B1 oi 0 V=V(gnd)+V(d)*V(vcc,gnd)
+Ro oi out {Rout}
+.ends TUX_RL_HC_OUT
+
+* 74HC 3-state output driver: en=1 drives out via Rout, en=0 is Hi-Z (100 Meg)
+.subckt TUX_RL_HC_TRIOUT in en out vcc gnd params: Rout=50 tau=11n
+R1 in d 1k
+C1 d 0 {tau/1k}
+Re en ed 1k
+Ce ed 0 {tau/1k}
+B1 oi 0 V=V(gnd)+V(d)*V(vcc,gnd)
+Bsw oi out I=V(oi,out)*(max(0,min(1,V(ed)))/{Rout}+1e-8)
+Rlk out gnd 1G
+.ends TUX_RL_HC_TRIOUT
+
+* 74LS TTL input slicer (Vt ~ 1.4 V, weak pull-up to VCC)
+.subckt TUX_RL_LS_IN in out vcc gnd
+Rin in vcc 50k
+B1 out 0 V=0.5*(1+tanh((V(in,gnd)-1.4)/0.12))
+.ends TUX_RL_LS_IN
+
+* 74LS push-pull TTL output driver (Vol ~ 0.2 V, Voh ~ 3.4 V at VCC=5 V)
+.subckt TUX_RL_LS_OUT in out vcc gnd params: Rout=60 tau=14n
+R1 in d 1k
+C1 d 0 {tau/1k}
+B1 oi 0 V=V(gnd)+min(0.2,max(0,V(vcc,gnd)))+V(d)*max(0,V(vcc,gnd)-1.8)
+Ro oi out {Rout}
+.ends TUX_RL_LS_OUT
+
+* Open-collector / open-drain sink driver: on=1 sinks out to gnd via Ron, on=0 is Hi-Z (100 Meg)
+.subckt TUX_RL_OD_OUT on out gnd params: Ron=15 tau=14n
+R1 on d 1k
+C1 d 0 {tau/1k}
+Bsw out gnd I=V(out,gnd)*(max(0,min(1,V(d)))/{Ron}+1e-8)
+.ends TUX_RL_OD_OUT
+
+* CD4000B CMOS input slicer (3-15 V, Vt = 0.5 * VDD)
+.subckt TUX_RL_CD_IN in out vdd vss
+Rin in vss 100Meg
+B1 out 0 V=0.5*(1+tanh(((V(in,vss)/max(1,V(vdd,vss)))-0.5)/0.04))
+.ends TUX_RL_CD_IN
+
+* CD4000B push-pull output driver
+.subckt TUX_RL_CD_OUT in out vdd vss params: Rout=300 tau=35n
+R1 in d 1k
+C1 d 0 {tau/1k}
+B1 oi 0 V=V(vss)+V(d)*V(vdd,vss)
+Ro oi out {Rout}
+.ends TUX_RL_CD_OUT
+
+* Rising-edge non-overlapping master-slave D flip-flop core in [0, 1] logic
+* clk is linear normalized [0, 1]; set, rst are active-HIGH
+.subckt TUX_RL_DFF_RISE d clk set rst q params: taum=5n taus=5n
+Rc clk ck 1k
+Cc ck 0 5p
+Bcm cm 0 V=0.5*(1+tanh((V(ck)-0.42)/0.02))
+Bcs cs 0 V=0.5*(1+tanh((V(ck)-0.58)/0.02))
+Bm md 0 V=if(time>0, V(set)+(1-V(set))*(1-V(rst))*((1-V(cm))*V(d)+V(cm)*0.5*(1+tanh((V(m)-0.52)/0.07))), V(set))
+Rm md m 1k
+Cm m 0 {taum/1k}
+Bs sd 0 V=if(time>0, V(set)+(1-V(set))*(1-V(rst))*(V(cs)*V(m)+(1-V(cs))*0.5*(1+tanh((V(q)-0.52)/0.07))), V(set))
+Rs sd q 1k
+Cs q 0 {taus/1k}
+.ends TUX_RL_DFF_RISE
+
+* Falling-edge non-overlapping master-slave D flip-flop core in [0, 1] logic
+* clk is linear normalized [0, 1]; set, rst are active-HIGH
+.subckt TUX_RL_DFF_FALL d clk set rst q params: taum=5n taus=5n
+Rc clk ck 1k
+Cc ck 0 5p
+Btm tm 0 V=0.5*(1+tanh((V(ck)-0.58)/0.02))
+Bsh sh 0 V=0.5*(1+tanh((V(ck)-0.42)/0.02))
+Bm md 0 V=if(time>0, V(set)+(1-V(set))*(1-V(rst))*(V(tm)*V(d)+(1-V(tm))*0.5*(1+tanh((V(m)-0.52)/0.07))), V(set))
+Rm md m 1k
+Cm m 0 {taum/1k}
+Bs sd 0 V=if(time>0, V(set)+(1-V(set))*(1-V(rst))*((1-V(sh))*V(m)+V(sh)*0.5*(1+tanh((V(q)-0.52)/0.07))), V(set))
+Rs sd q 1k
+Cs q 0 {taus/1k}
+.ends TUX_RL_DFF_FALL
+
+* Transparent D-latch in [0, 1] logic: le=0 transparent (q tracks d), le=1 holds q
+.subckt TUX_RL_DLATCH d le q params: tau=5n
+Re le led 1k
+Ce led 0 5p
+Bl ld 0 V=0.5*(1+tanh((V(led)-0.5)/0.02))
+Bq qd 0 V=(1-V(ld))*V(d)+V(ld)*0.5*(1+tanh((V(q)-0.52)/0.07))
+Rq qd q 1k
+Cq q 0 {tau/1k}
+.ends TUX_RL_DLATCH
+
+* ============================================================================
+* 1. Combinational 74LS / 74HC Gates, Buffers, Mux & Adder
+* ============================================================================
+
+* ---- 74LS06: Hex inverter buffer/driver with open-collector HV output (A Y VCC GND) ----
+.subckt 74LS06 a y vcc gnd
+Xa a an vcc gnd TUX_RL_LS_IN
+* A=HIGH turns open-collector output transistor ON (pulls Y LOW); A=LOW is Hi-Z
+Xo an y gnd TUX_RL_OD_OUT Ron=15 tau=14n
+.ends 74LS06
+
+* ---- 74LS11: Triple 3-input AND gate (A B C Y VCC GND) ----
+.subckt 74LS11 a b c y vcc gnd
+Xa a an vcc gnd TUX_RL_LS_IN
+Xb b bn vcc gnd TUX_RL_LS_IN
+Xc c cn vcc gnd TUX_RL_LS_IN
+Bg yn 0 V=V(an)*V(bn)*V(cn)
+Xo yn y vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+.ends 74LS11
+
+* ---- 74LS86: Quad 2-input XOR gate (A B Y VCC GND) ----
+.subckt 74LS86 a b y vcc gnd
+Xa a an vcc gnd TUX_RL_LS_IN
+Xb b bn vcc gnd TUX_RL_LS_IN
+Bg yn 0 V=V(an)+V(bn)-2*V(an)*V(bn)
+Xo yn y vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+.ends 74LS86
+
+* ---- 74HC20: Dual 4-input NAND gate (A B C D Y VCC GND) ----
+.subckt 74HC20 a b c d y vcc gnd
+Xa a an vcc gnd TUX_RL_HC_IN
+Xb b bn vcc gnd TUX_RL_HC_IN
+Xc c cn vcc gnd TUX_RL_HC_IN
+Xd d dn vcc gnd TUX_RL_HC_IN
+Bg yn 0 V=1-V(an)*V(bn)*V(cn)*V(dn)
+Xo yn y vcc gnd TUX_RL_HC_OUT Rout=50 tau=11n
+.ends 74HC20
+
+* ---- 74HC367: Hex bus buffer with 3-state output (A OE_B Y VCC GND) ----
+.subckt 74HC367 a oe_b y vcc gnd
+Xa a an vcc gnd TUX_RL_HC_IN
+Xoe oe_b oen vcc gnd TUX_RL_HC_IN
+Ben en 0 V=1-V(oen)
+Xo an en y vcc gnd TUX_RL_HC_TRIOUT Rout=40 tau=11n
+.ends 74HC367
+
+* ---- 74HC153: Dual 4-to-1 data selector/multiplexer (I0 I1 I2 I3 S0 S1 OE_B Y VCC GND) ----
+.subckt 74HC153 i0 i1 i2 i3 s0 s1 oe_b y vcc gnd
+Xi0 i0 i0n vcc gnd TUX_RL_HC_IN
+Xi1 i1 i1n vcc gnd TUX_RL_HC_IN
+Xi2 i2 i2n vcc gnd TUX_RL_HC_IN
+Xi3 i3 i3n vcc gnd TUX_RL_HC_IN
+Xs0 s0 s0n vcc gnd TUX_RL_HC_IN
+Xs1 s1 s1n vcc gnd TUX_RL_HC_IN
+Xoe oe_b oen vcc gnd TUX_RL_HC_IN
+* Output is forced LOW when OE_B is HIGH (per 74HC153 datasheet)
+By yn 0 V=(1-V(oen))*((1-V(s1n))*(1-V(s0n))*V(i0n)+(1-V(s1n))*V(s0n)*V(i1n)+V(s1n)*(1-V(s0n))*V(i2n)+V(s1n)*V(s0n)*V(i3n))
+Xo yn y vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+.ends 74HC153
+
+* ---- 74HC283: 4-bit binary full adder with fast carry ----
+* Pins: A0 A1 A2 A3 B0 B1 B2 B3 C0 S0 S1 S2 S3 C4 VCC GND
+.subckt 74HC283 a0 a1 a2 a3 b0 b1 b2 b3 c0 s0 s1 s2 s3 c4 vcc gnd
+Xa0 a0 a0n vcc gnd TUX_RL_HC_IN
+Xa1 a1 a1n vcc gnd TUX_RL_HC_IN
+Xa2 a2 a2n vcc gnd TUX_RL_HC_IN
+Xa3 a3 a3n vcc gnd TUX_RL_HC_IN
+Xb0 b0 b0n vcc gnd TUX_RL_HC_IN
+Xb1 b1 b1n vcc gnd TUX_RL_HC_IN
+Xb2 b2 b2n vcc gnd TUX_RL_HC_IN
+Xb3 b3 b3n vcc gnd TUX_RL_HC_IN
+Xc0 c0 c0n vcc gnd TUX_RL_HC_IN
+* Bit 0
+Bp0 p0 0 V=V(a0n)+V(b0n)-2*V(a0n)*V(b0n)
+Bs0 ns0 0 V=V(p0)+V(c0n)-2*V(p0)*V(c0n)
+Bc1 c1n 0 V=V(a0n)*V(b0n)+V(c0n)*V(p0)
+* Bit 1
+Bp1 p1 0 V=V(a1n)+V(b1n)-2*V(a1n)*V(b1n)
+Bs1 ns1 0 V=V(p1)+V(c1n)-2*V(p1)*V(c1n)
+Bc2 c2n 0 V=V(a1n)*V(b1n)+V(c1n)*V(p1)
+* Bit 2
+Bp2 p2 0 V=V(a2n)+V(b2n)-2*V(a2n)*V(b2n)
+Bs2 ns2 0 V=V(p2)+V(c2n)-2*V(p2)*V(c2n)
+Bc3 c3n 0 V=V(a2n)*V(b2n)+V(c2n)*V(p2)
+* Bit 3
+Bp3 p3 0 V=V(a3n)+V(b3n)-2*V(a3n)*V(b3n)
+Bs3 ns3 0 V=V(p3)+V(c3n)-2*V(p3)*V(c3n)
+Bc4 nc4 0 V=V(a3n)*V(b3n)+V(c3n)*V(p3)
+* Outputs
+Xos0 ns0 s0 vcc gnd TUX_RL_HC_OUT Rout=50 tau=16n
+Xos1 ns1 s1 vcc gnd TUX_RL_HC_OUT Rout=50 tau=16n
+Xos2 ns2 s2 vcc gnd TUX_RL_HC_OUT Rout=50 tau=16n
+Xos3 ns3 s3 vcc gnd TUX_RL_HC_OUT Rout=50 tau=16n
+Xoc4 nc4 c4 vcc gnd TUX_RL_HC_OUT Rout=50 tau=16n
+.ends 74HC283
+
+* ============================================================================
+* 2. JK Flip-Flops (74LS76, 74HC76, CD4027B)
+* ============================================================================
+
+* ---- 74LS76: Dual JK flip-flop with active-LOW PRE_B & CLR_B (falling-edge, TTL) ----
+* Pins: J K CLK PRE_B CLR_B Q Q_B VCC GND
+.subckt 74LS76 j k clk pre_b clr_b q q_b vcc gnd
+Xj j jn vcc gnd TUX_RL_LS_IN
+Xk k kn vcc gnd TUX_RL_LS_IN
+Xpre pre_b pren vcc gnd TUX_RL_LS_IN
+Xclr clr_b clrn vcc gnd TUX_RL_LS_IN
+Rclk clk vcc 50k
+Bclk cn 0 V=max(0,min(1,(V(clk,gnd)-0.8)/1.2))
+Bset sn 0 V=1-V(pren)
+Brst rn 0 V=1-V(clrn)
+Bd dn 0 V=V(jn)*(1-V(qi))+(1-V(kn))*V(qi)
+Xff dn cn sn rn qi TUX_RL_DFF_FALL taum=5n taus=5n
+* PRE_B=0 and CLR_B=0 drives both Q=1 and Q_B=1 per 74LS76 datasheet
+Bqn qni 0 V=1-(1-V(rn))*V(qi)
+Xq qi q vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+Xqn qni q_b vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+.ends 74LS76
+
+* ---- 74HC76: Dual JK flip-flop with active-LOW PRE_B & CLR_B (falling-edge, CMOS) ----
+* Pins: J K CLK PRE_B CLR_B Q Q_B VCC GND
+.subckt 74HC76 j k clk pre_b clr_b q q_b vcc gnd
+Xj j jn vcc gnd TUX_RL_HC_IN
+Xk k kn vcc gnd TUX_RL_HC_IN
+Xpre pre_b pren vcc gnd TUX_RL_HC_IN
+Xclr clr_b clrn vcc gnd TUX_RL_HC_IN
+Rclk clk gnd 100Meg
+Bclk cn 0 V=V(clk,gnd)/max(1,V(vcc,gnd))
+Bset sn 0 V=1-V(pren)
+Brst rn 0 V=1-V(clrn)
+Bd dn 0 V=V(jn)*(1-V(qi))+(1-V(kn))*V(qi)
+Xff dn cn sn rn qi TUX_RL_DFF_FALL taum=5n taus=5n
+* PRE_B=0 and CLR_B=0 drives both Q=1 and Q_B=1 per 74HC76 datasheet
+Bqn qni 0 V=1-(1-V(rn))*V(qi)
+Xq qi q vcc gnd TUX_RL_HC_OUT Rout=50 tau=11n
+Xqn qni q_b vcc gnd TUX_RL_HC_OUT Rout=50 tau=11n
+.ends 74HC76
+
+* ---- CD4027B / CD4027: Dual JK flip-flop with active-HIGH SET & RST (rising-edge, 3-15 V CMOS) ----
+* Pins: J K CLK SET RST Q Q_B VDD VSS
+.subckt CD4027B j k clk set rst q q_b vdd vss
+Xj j jn vdd vss TUX_RL_CD_IN
+Xk k kn vdd vss TUX_RL_CD_IN
+Xset set sn vdd vss TUX_RL_CD_IN
+Xrst rst rn vdd vss TUX_RL_CD_IN
+Rclk clk vss 100Meg
+Bclk cn 0 V=V(clk,vss)/max(1,V(vdd,vss))
+Bd dn 0 V=V(jn)*(1-V(qi))+(1-V(kn))*V(qi)
+Xff dn cn sn rn qi TUX_RL_DFF_RISE taum=5n taus=5n
+* SET=1 and RST=1 drives both Q=1 and Q_B=1 per CD4027B datasheet
+Bqn qni 0 V=1-(1-V(rn))*V(qi)
+Xq qi q vdd vss TUX_RL_CD_OUT Rout=300 tau=35n
+Xqn qni q_b vdd vss TUX_RL_CD_OUT Rout=300 tau=35n
+.ends CD4027B
+
+.subckt CD4027 j k clk set rst q q_b vdd vss
+X1 j k clk set rst q q_b vdd vss CD4027B
+.ends CD4027
+
+* ============================================================================
+* 3. Counters (74HC193, 74HC393, 74LS90)
+* ============================================================================
+
+* ---- 74HC193: 4-bit synchronous binary up/down counter with preset & clear ----
+* Pins: CPU CPD PL_B MR D0 D1 D2 D3 Q0 Q1 Q2 Q3 TCU_B TCD_B VCC GND
+.subckt 74HC193 cpu cpd pl_b mr d0 d1 d2 d3 q0 q1 q2 q3 tcu_b tcd_b vcc gnd
+Xpl pl_b pln vcc gnd TUX_RL_HC_IN
+Xmr mr mrn vcc gnd TUX_RL_HC_IN
+Xd0 d0 d0n vcc gnd TUX_RL_HC_IN
+Xd1 d1 d1n vcc gnd TUX_RL_HC_IN
+Xd2 d2 d2n vcc gnd TUX_RL_HC_IN
+Xd3 d3 d3n vcc gnd TUX_RL_HC_IN
+Xcpus cpu cpus vcc gnd TUX_RL_HC_IN
+Xcpds cpd cpds vcc gnd TUX_RL_HC_IN
+Rcpu cpu gnd 100Meg
+Rcpd cpd gnd 100Meg
+* Normalized linear clocks; combined rising clock = CPU * CPD
+Bcpun cpun 0 V=max(0,min(1,V(cpu,gnd)/max(1,V(vcc,gnd))))
+Bcpdn cpdn 0 V=max(0,min(1,V(cpd,gnd)/max(1,V(vcc,gnd))))
+Bclk clk_c 0 V=V(cpun)*V(cpdn)
+* Direction: up=1 when CPD > CPU (CPU rising while CPD=1); up=0 when CPU > CPD (CPD rising while CPU=1)
+Bup up 0 V=0.5*(1+tanh((V(cpdn)-V(cpun))/0.08))
+* Async clear (MR=1) and parallel load (MR=0, PL_B=0)
+Bload ld 0 V=(1-V(mrn))*(1-V(pln))
+Bs0 set0 0 V=V(ld)*V(d0n)
+Br0 rst0 0 V=V(mrn)+V(ld)*(1-V(d0n))
+Bs1 set1 0 V=V(ld)*V(d1n)
+Br1 rst1 0 V=V(mrn)+V(ld)*(1-V(d1n))
+Bs2 set2 0 V=V(ld)*V(d2n)
+Br2 rst2 0 V=V(mrn)+V(ld)*(1-V(d2n))
+Bs3 set3 0 V=V(ld)*V(d3n)
+Br3 rst3 0 V=V(mrn)+V(ld)*(1-V(d3n))
+* Synchronous up/down next-state logic
+Bn0 nxt0 0 V=1-V(f0)
+Bc1 c1 0 V=V(up)*V(f0)+(1-V(up))*(1-V(f0))
+Bn1 nxt1 0 V=V(f1)+V(c1)-2*V(f1)*V(c1)
+Bc2 c2 0 V=V(up)*V(f0)*V(f1)+(1-V(up))*(1-V(f0))*(1-V(f1))
+Bn2 nxt2 0 V=V(f2)+V(c2)-2*V(f2)*V(c2)
+Bc3 c3 0 V=V(up)*V(f0)*V(f1)*V(f2)+(1-V(up))*(1-V(f0))*(1-V(f1))*(1-V(f2))
+Bn3 nxt3 0 V=V(f3)+V(c3)-2*V(f3)*V(c3)
+* 4 synchronous rising-edge flip-flops
+Xf0 nxt0 clk_c set0 rst0 f0 TUX_RL_DFF_RISE taum=5n taus=5n
+Xf1 nxt1 clk_c set1 rst1 f1 TUX_RL_DFF_RISE taum=5n taus=5n
+Xf2 nxt2 clk_c set2 rst2 f2 TUX_RL_DFF_RISE taum=5n taus=5n
+Xf3 nxt3 clk_c set3 rst3 f3 TUX_RL_DFF_RISE taum=5n taus=5n
+* Active-LOW terminal count outputs
+Btcu ntcu 0 V=1-V(f0)*V(f1)*V(f2)*V(f3)*(1-V(cpus))
+Btcd ntcd 0 V=1-(1-V(f0))*(1-V(f1))*(1-V(f2))*(1-V(f3))*(1-V(cpds))
+* Outputs
+Xq0 f0 q0 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xq1 f1 q1 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xq2 f2 q2 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xq3 f3 q3 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xtcu ntcu tcu_b vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xtcd ntcd tcd_b vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+.ends 74HC193
+
+* ---- 74HC393: Dual 4-bit binary ripple counter (one 4-bit section, falling-edge) ----
+* Pins: CP_B MR Q0 Q1 Q2 Q3 VCC GND
+.subckt 74HC393 cp_b mr q0 q1 q2 q3 vcc gnd
+Xmr mr mrn vcc gnd TUX_RL_HC_IN
+Rcp cp_b gnd 100Meg
+Bclk c0 0 V=V(cp_b,gnd)/max(1,V(vcc,gnd))
+Vzero zero 0 0
+Bd0 d0 0 V=1-V(f0)
+Xf0 d0 c0 zero mrn f0 TUX_RL_DFF_FALL taum=5n taus=5n
+Bd1 d1 0 V=1-V(f1)
+Xf1 d1 f0 zero mrn f1 TUX_RL_DFF_FALL taum=5n taus=5n
+Bd2 d2 0 V=1-V(f2)
+Xf2 d2 f1 zero mrn f2 TUX_RL_DFF_FALL taum=5n taus=5n
+Bd3 d3 0 V=1-V(f3)
+Xf3 d3 f2 zero mrn f3 TUX_RL_DFF_FALL taum=5n taus=5n
+Xq0 f0 q0 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xq1 f1 q1 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xq2 f2 q2 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+Xq3 f3 q3 vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+.ends 74HC393
+
+* ---- 74LS90: Decade (divide-by-10) ripple counter (TTL) ----
+* Divide-by-2 (CKA -> QA) and divide-by-5 (CKB -> QB, QC, QD), falling-edge triggered.
+* Pins: CKA CKB R01 R02 R91 R92 QA QB QC QD VCC GND
+.subckt 74LS90 cka ckb r01 r02 r91 r92 qa qb qc qd vcc gnd
+Xr01 r01 r01n vcc gnd TUX_RL_LS_IN
+Xr02 r02 r02n vcc gnd TUX_RL_LS_IN
+Xr91 r91 r91n vcc gnd TUX_RL_LS_IN
+Xr92 r92 r92n vcc gnd TUX_RL_LS_IN
+Rcka cka gnd 100Meg
+Rckb ckb gnd 100Meg
+Bcka ckan 0 V=max(0,min(1,(V(cka,gnd)-0.8)/1.2))
+Bckb ckbn 0 V=max(0,min(1,(V(ckb,gnd)-0.8)/1.2))
+Vzero zero 0 0
+* R91 & R92 = set to 9 (QA=1, QB=0, QC=0, QD=1), overrides R01 & R02
+Br9 r9 0 V=V(r91n)*V(r92n)
+Br0 r0 0 V=(1-V(r9))*V(r01n)*V(r02n)
+Brbc rbc 0 V=V(r9)+V(r0)
+* Divide-by-2 stage (QA)
+Bda da 0 V=1-V(fa)
+Xfa da ckan r9 r0 fa TUX_RL_DFF_FALL taum=5n taus=5n
+* Divide-by-5 stage (QB, QC, QD) cycling 000 -> 001 -> 010 -> 011 -> 100 -> 000
+Bdb db 0 V=(1-V(fb))*(1-V(fd))
+Bdc dc 0 V=(V(fb)+V(fc)-2*V(fb)*V(fc))*(1-V(fd))
+Bdd dd 0 V=V(fb)*V(fc)*(1-V(fd))
+Xfb db ckbn zero rbc fb TUX_RL_DFF_FALL taum=5n taus=5n
+Xfc dc ckbn zero rbc fc TUX_RL_DFF_FALL taum=5n taus=5n
+Xfd dd ckbn r9 r0 fd TUX_RL_DFF_FALL taum=5n taus=5n
+* Outputs
+Xqa fa qa vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+Xqb fb qb vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+Xqc fc qc vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+Xqd fd qd vcc gnd TUX_RL_LS_OUT Rout=60 tau=14n
+.ends 74LS90
+
+* ============================================================================
+* 4. BCD to 7-Segment Decoders (74LS47, CD4511B)
+* ============================================================================
+
+* ---- 74LS47: BCD to 7-segment decoder/driver (active-LOW open-collector, TTL) ----
+* Pins: A B C D LT_B RBI_B BI_B SA SB SC SD SE SF SG VCC GND
+.subckt 74LS47 a b c d lt_b rbi_b bi_b sa sb sc sd se sf sg vcc gnd
+Xa a an vcc gnd TUX_RL_LS_IN
+Xb b bn vcc gnd TUX_RL_LS_IN
+Xc c cn vcc gnd TUX_RL_LS_IN
+Xd d dn vcc gnd TUX_RL_LS_IN
+Xlt lt_b ltn vcc gnd TUX_RL_LS_IN
+Xrbi rbi_b rbin vcc gnd TUX_RL_LS_IN
+Xbi bi_b bin vcc gnd TUX_RL_LS_IN
+* Minterms m0..m15 for BCD (D, C, B, A)
+Bm0  m0  0 V=(1-V(dn))*(1-V(cn))*(1-V(bn))*(1-V(an))
+Bm1  m1  0 V=(1-V(dn))*(1-V(cn))*(1-V(bn))*V(an)
+Bm2  m2  0 V=(1-V(dn))*(1-V(cn))*V(bn)*(1-V(an))
+Bm3  m3  0 V=(1-V(dn))*(1-V(cn))*V(bn)*V(an)
+Bm4  m4  0 V=(1-V(dn))*V(cn)*(1-V(bn))*(1-V(an))
+Bm5  m5  0 V=(1-V(dn))*V(cn)*(1-V(bn))*V(an)
+Bm6  m6  0 V=(1-V(dn))*V(cn)*V(bn)*(1-V(an))
+Bm7  m7  0 V=(1-V(dn))*V(cn)*V(bn)*V(an)
+Bm8  m8  0 V=V(dn)*(1-V(cn))*(1-V(bn))*(1-V(an))
+Bm9  m9  0 V=V(dn)*(1-V(cn))*(1-V(bn))*V(an)
+Bm10 m10 0 V=V(dn)*(1-V(cn))*V(bn)*(1-V(an))
+Bm11 m11 0 V=V(dn)*(1-V(cn))*V(bn)*V(an)
+Bm12 m12 0 V=V(dn)*V(cn)*(1-V(bn))*(1-V(an))
+Bm13 m13 0 V=V(dn)*V(cn)*(1-V(bn))*V(an)
+Bm14 m14 0 V=V(dn)*V(cn)*V(bn)*(1-V(an))
+* Lamp test (LT_B=0) and ripple-blanking zero (RBI_B=0 & BCD=0), gated by BI_B=1
+Blt  lt  0 V=1-V(ltn)
+Brbz rbz 0 V=(1-V(rbin))*V(m0)
+Ben  en  0 V=V(bin)*(1-V(lt))*(1-V(rbz))
+Blte lte 0 V=V(bin)*V(lt)
+* Segment ON logic (1 = segment ON = open-collector output LOW)
+Bsa ona 0 V=V(lte)+V(en)*(V(m0)+V(m2)+V(m3)+V(m5)+V(m7)+V(m8)+V(m9)+V(m13))
+Bsb onb 0 V=V(lte)+V(en)*(V(m0)+V(m1)+V(m2)+V(m3)+V(m4)+V(m7)+V(m8)+V(m9)+V(m12))
+Bsc onc 0 V=V(lte)+V(en)*(V(m0)+V(m1)+V(m3)+V(m4)+V(m5)+V(m6)+V(m7)+V(m8)+V(m9)+V(m11))
+Bsd ond 0 V=V(lte)+V(en)*(V(m0)+V(m2)+V(m3)+V(m5)+V(m6)+V(m8)+V(m10)+V(m11)+V(m13)+V(m14))
+Bse one 0 V=V(lte)+V(en)*(V(m0)+V(m2)+V(m6)+V(m8)+V(m10)+V(m14))
+Bsf onf 0 V=V(lte)+V(en)*(V(m0)+V(m4)+V(m5)+V(m6)+V(m8)+V(m9)+V(m12)+V(m13)+V(m14))
+Bsg ong 0 V=V(lte)+V(en)*(V(m2)+V(m3)+V(m4)+V(m5)+V(m6)+V(m8)+V(m9)+V(m10)+V(m11)+V(m12)+V(m13)+V(m14))
+* Active-LOW open-collector outputs
+Xsa ona sa gnd TUX_RL_OD_OUT Ron=15 tau=18n
+Xsb onb sb gnd TUX_RL_OD_OUT Ron=15 tau=18n
+Xsc onc sc gnd TUX_RL_OD_OUT Ron=15 tau=18n
+Xsd ond sd gnd TUX_RL_OD_OUT Ron=15 tau=18n
+Xse one se gnd TUX_RL_OD_OUT Ron=15 tau=18n
+Xsf onf sf gnd TUX_RL_OD_OUT Ron=15 tau=18n
+Xsg ong sg gnd TUX_RL_OD_OUT Ron=15 tau=18n
+.ends 74LS47
+
+* ---- CD4511B / CD4511: BCD to 7-segment latch/decoder/driver (active-HIGH, 3-15 V CMOS) ----
+* Pins: A B C D LT_B BL_B LE SA SB SC SD SE SF SG VDD VSS
+.subckt CD4511B a b c d lt_b bl_b le sa sb sc sd se sf sg vdd vss
+Xa a ain vdd vss TUX_RL_CD_IN
+Xb b bin vdd vss TUX_RL_CD_IN
+Xc c cin vdd vss TUX_RL_CD_IN
+Xd d din vdd vss TUX_RL_CD_IN
+Xlt lt_b ltn vdd vss TUX_RL_CD_IN
+Xbl bl_b bln vdd vss TUX_RL_CD_IN
+Rle le vss 100Meg
+Ble len 0 V=V(le,vss)/max(1,V(vdd,vss))
+* 4-bit transparent latch: LE=0 transparent, LE=1 holds stored BCD
+Xla ain len an TUX_RL_DLATCH tau=5n
+Xlb bin len bn TUX_RL_DLATCH tau=5n
+Xlc cin len cn TUX_RL_DLATCH tau=5n
+Xld din len dn TUX_RL_DLATCH tau=5n
+* Minterms m0..m9 (10..15 blank all segments per CD4511B datasheet)
+Bm0 m0 0 V=(1-V(dn))*(1-V(cn))*(1-V(bn))*(1-V(an))
+Bm1 m1 0 V=(1-V(dn))*(1-V(cn))*(1-V(bn))*V(an)
+Bm2 m2 0 V=(1-V(dn))*(1-V(cn))*V(bn)*(1-V(an))
+Bm3 m3 0 V=(1-V(dn))*(1-V(cn))*V(bn)*V(an)
+Bm4 m4 0 V=(1-V(dn))*V(cn)*(1-V(bn))*(1-V(an))
+Bm5 m5 0 V=(1-V(dn))*V(cn)*(1-V(bn))*V(an)
+Bm6 m6 0 V=(1-V(dn))*V(cn)*V(bn)*(1-V(an))
+Bm7 m7 0 V=(1-V(dn))*V(cn)*V(bn)*V(an)
+Bm8 m8 0 V=V(dn)*(1-V(cn))*(1-V(bn))*(1-V(an))
+Bm9 m9 0 V=V(dn)*(1-V(cn))*(1-V(bn))*V(an)
+* LT_B=0 forces all segments HIGH (overrides BL_B); LT_B=1 & BL_B=0 blanks all segments
+Blt lt 0 V=1-V(ltn)
+Ben en 0 V=V(ltn)*V(bln)
+Bsa nsa 0 V=V(lt)+V(en)*(V(m0)+V(m2)+V(m3)+V(m5)+V(m7)+V(m8)+V(m9))
+Bsb nsb 0 V=V(lt)+V(en)*(V(m0)+V(m1)+V(m2)+V(m3)+V(m4)+V(m7)+V(m8)+V(m9))
+Bsc nsc 0 V=V(lt)+V(en)*(V(m0)+V(m1)+V(m3)+V(m4)+V(m5)+V(m6)+V(m7)+V(m8)+V(m9))
+Bsd nsd 0 V=V(lt)+V(en)*(V(m0)+V(m2)+V(m3)+V(m5)+V(m6)+V(m8))
+Bse nse 0 V=V(lt)+V(en)*(V(m0)+V(m2)+V(m6)+V(m8))
+Bsf nsf 0 V=V(lt)+V(en)*(V(m0)+V(m4)+V(m5)+V(m6)+V(m8)+V(m9))
+Bsg nsg 0 V=V(lt)+V(en)*(V(m2)+V(m3)+V(m4)+V(m5)+V(m6)+V(m8)+V(m9))
+* Active-HIGH push-pull / high-drive outputs
+Xsa nsa sa vdd vss TUX_RL_CD_OUT Rout=150 tau=40n
+Xsb nsb sb vdd vss TUX_RL_CD_OUT Rout=150 tau=40n
+Xsc nsc sc vdd vss TUX_RL_CD_OUT Rout=150 tau=40n
+Xsd nsd sd vdd vss TUX_RL_CD_OUT Rout=150 tau=40n
+Xse nse se vdd vss TUX_RL_CD_OUT Rout=150 tau=40n
+Xsf nsf sf vdd vss TUX_RL_CD_OUT Rout=150 tau=40n
+Xsg nsg sg vdd vss TUX_RL_CD_OUT Rout=150 tau=40n
+.ends CD4511B
+
+.subckt CD4511 a b c d lt_b bl_b le sa sb sc sd se sf sg vdd vss
+X1 a b c d lt_b bl_b le sa sb sc sd se sf sg vdd vss CD4511B
+.ends CD4511
+
+* ============================================================================
+* 5. Shift Registers (CD4015B, NPIC6C595)
+* ============================================================================
+
+* ---- CD4015B / CD4015: Dual 4-stage static shift register (one 4-stage section, 3-15 V CMOS) ----
+* Rising-edge clocked on CLK, active-HIGH asynchronous RST.
+* Pins: D CLK RST Q0 Q1 Q2 Q3 VDD VSS
+.subckt CD4015B d clk rst q0 q1 q2 q3 vdd vss
+Xd d dn vdd vss TUX_RL_CD_IN
+Xrst rst rn vdd vss TUX_RL_CD_IN
+Rclk clk vss 100Meg
+Bclk cn 0 V=V(clk,vss)/max(1,V(vdd,vss))
+Vzero zero 0 0
+Xf0 dn cn zero rn f0 TUX_RL_DFF_RISE taum=5n taus=5n
+Xf1 f0 cn zero rn f1 TUX_RL_DFF_RISE taum=5n taus=5n
+Xf2 f1 cn zero rn f2 TUX_RL_DFF_RISE taum=5n taus=5n
+Xf3 f2 cn zero rn f3 TUX_RL_DFF_RISE taum=5n taus=5n
+Xq0 f0 q0 vdd vss TUX_RL_CD_OUT Rout=300 tau=35n
+Xq1 f1 q1 vdd vss TUX_RL_CD_OUT Rout=300 tau=35n
+Xq2 f2 q2 vdd vss TUX_RL_CD_OUT Rout=300 tau=35n
+Xq3 f3 q3 vdd vss TUX_RL_CD_OUT Rout=300 tau=35n
+.ends CD4015B
+
+.subckt CD4015 d clk rst q0 q1 q2 q3 vdd vss
+X1 d clk rst q0 q1 q2 q3 vdd vss CD4015B
+.ends CD4015
+
+* ---- NPIC6C595: 8-bit SIPO power shift register with open-drain DMOS outputs ----
+* Pins: SER SRCLK RCLK OE_B SRCLR_B Q0 Q1 Q2 Q3 Q4 Q5 Q6 Q7 QH_P VCC GND
+* A 1 in the storage register with OE_B=LOW turns the open-drain DMOS ON (pulls Qn LOW).
+* QH_P is a push-pull CMOS serial cascade output from shift stage 7.
+.subckt NPIC6C595 ser srclk rclk oe_b srclr_b q0 q1 q2 q3 q4 q5 q6 q7 qh_p vcc gnd
+Xser ser sern vcc gnd TUX_RL_HC_IN
+Xoe oe_b oen vcc gnd TUX_RL_HC_IN
+Xclr srclr_b clrn vcc gnd TUX_RL_HC_IN
+Rsr srclk gnd 100Meg
+Rrc rclk gnd 100Meg
+Bsr shc 0 V=V(srclk,gnd)/max(1,V(vcc,gnd))
+Brc stc 0 V=V(rclk,gnd)/max(1,V(vcc,gnd))
+Brst rst 0 V=1-V(clrn)
+Ben en 0 V=1-V(oen)
+Vzero zero 0 0
+* 8-stage shift register (rising-edge SRCLK, active-LOW async SRCLR_B)
+Xs0 sern shc zero rst s0 TUX_RL_DFF_RISE taum=5n taus=5n
+Xs1 s0   shc zero rst s1 TUX_RL_DFF_RISE taum=5n taus=5n
+Xs2 s1   shc zero rst s2 TUX_RL_DFF_RISE taum=5n taus=5n
+Xs3 s2   shc zero rst s3 TUX_RL_DFF_RISE taum=5n taus=5n
+Xs4 s3   shc zero rst s4 TUX_RL_DFF_RISE taum=5n taus=5n
+Xs5 s4   shc zero rst s5 TUX_RL_DFF_RISE taum=5n taus=5n
+Xs6 s5   shc zero rst s6 TUX_RL_DFF_RISE taum=5n taus=5n
+Xs7 s6   shc zero rst s7 TUX_RL_DFF_RISE taum=5n taus=5n
+* 8-stage output storage latch (rising-edge RCLK)
+Xl0 s0 stc zero zero l0 TUX_RL_DFF_RISE taum=5n taus=5n
+Xl1 s1 stc zero zero l1 TUX_RL_DFF_RISE taum=5n taus=5n
+Xl2 s2 stc zero zero l2 TUX_RL_DFF_RISE taum=5n taus=5n
+Xl3 s3 stc zero zero l3 TUX_RL_DFF_RISE taum=5n taus=5n
+Xl4 s4 stc zero zero l4 TUX_RL_DFF_RISE taum=5n taus=5n
+Xl5 s5 stc zero zero l5 TUX_RL_DFF_RISE taum=5n taus=5n
+Xl6 s6 stc zero zero l6 TUX_RL_DFF_RISE taum=5n taus=5n
+Xl7 s7 stc zero zero l7 TUX_RL_DFF_RISE taum=5n taus=5n
+* Open-drain DMOS outputs Q0..Q7 (ON = sinks to GND when latched=1 and OE_B=0)
+Bon0 on0 0 V=V(l0)*V(en)
+Bon1 on1 0 V=V(l1)*V(en)
+Bon2 on2 0 V=V(l2)*V(en)
+Bon3 on3 0 V=V(l3)*V(en)
+Bon4 on4 0 V=V(l4)*V(en)
+Bon5 on5 0 V=V(l5)*V(en)
+Bon6 on6 0 V=V(l6)*V(en)
+Bon7 on7 0 V=V(l7)*V(en)
+Xq0 on0 q0 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+Xq1 on1 q1 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+Xq2 on2 q2 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+Xq3 on3 q3 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+Xq4 on4 q4 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+Xq5 on5 q5 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+Xq6 on6 q6 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+Xq7 on7 q7 gnd TUX_RL_OD_OUT Ron=7 tau=14n
+* Serial cascade output QH_P (always active push-pull CMOS)
+Xqh s7 qh_p vcc gnd TUX_RL_HC_OUT Rout=50 tau=14n
+.ends NPIC6C595

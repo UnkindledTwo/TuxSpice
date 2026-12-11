@@ -1,0 +1,202 @@
+* TuxSpice optocoupler and opto-driver ngspice-native macro-models.
+* Smooth behavioural coupling and real diode/BJT primitives for clean DC and transient
+* convergence.
+*
+* Subcircuits:
+*   Transistor-output optocouplers:
+*     PC817   (A K C E)           IR LED + NPN phototransistor, CTR ~100%
+*     EL817   (A K C E)           Alias for PC817, CTR ~100%
+*     4N25    (A K C E B)         IR LED + NPN phototransistor (base exposed), CTR ~50%
+*     4N26    (A K C E B)         IR LED + NPN phototransistor (base exposed), CTR ~50%
+*     4N28    (A K C E B)         IR LED + NPN phototransistor (base exposed), CTR ~20%
+*     4N29    (A K C E B)         IR LED + Darlington phototransistor, CTR ~200%
+*     PC814   (A K C E)           AC-input anti-parallel dual LED + phototransistor, CTR ~50%
+*     6N136   (A K VCC VO GND)    High-speed photodiode + NPN transistor, CTR ~40%
+*
+*   Logic & gate-drive optocouplers:
+*     6N137   (A K VCC VO GND)    10 Mbps inverting open-collector logic optocoupler (If > 5 mA)
+*     H11L1   (A K VCC VO GND)    Schmitt-trigger inverting open-collector (If_on ~1.6 mA, If_off ~1.2 mA)
+*     TLP250  (A K VCC VO GND)    Totem-pole MOSFET gate driver (non-inverting, Rout ~10 ohm)
+*     TLP251  (A K VCC VO GND)    Totem-pole MOSFET gate driver (non-inverting, Rout ~15 ohm)
+*
+*   Triac-output optocouplers (random-phase):
+*     MOC3020 (A K MT1 MT2)       Opto-triac, Ift ~15 mA, Ih ~0.5 mA
+*     MOC3021 (A K MT1 MT2)       Opto-triac, Ift ~8 mA,  Ih ~0.5 mA
+*     MOC3022 (A K MT1 MT2)       Opto-triac, Ift ~5 mA,  Ih ~0.5 mA
+
+* ---- shared semiconductor primitives ----
+
+* GaAs IR LED: Vf ~ 1.20 V at 10 mA
+.model TUX_OPTO_LED D(IS=6e-16 N=1.5 RS=2 CJO=30p BV=6 IBV=10u)
+
+* Phototransistor NPN (BF=100 -> collector current = 101 * Ib_photo when active)
+.model TUX_OPTO_NPN NPN(IS=1e-14 BF=100 VAF=80 CJC=5p CJE=10p TF=10n TR=100n RC=5 RE=0.5)
+
+* Darlington pair NPNs (BF1=20, BF2=50 -> effective beta ~1070)
+.model TUX_OPTO_DARL1 NPN(IS=1e-14 BF=20 VAF=80 CJC=4p CJE=8p TF=20n TR=200n RC=5 RE=0.5)
+.model TUX_OPTO_DARL2 NPN(IS=1e-14 BF=50 VAF=80 CJC=6p CJE=12p TF=20n TR=200n RC=2 RE=0.2)
+
+* ---- internal building blocks ----
+
+* Generic NPN phototransistor core with base pin exposed
+.subckt TUX_OPTO_TRANS_CORE a k c e b params: CTR=1.0 tau=3u
+Vsense a a1 0
+Dled a1 k TUX_OPTO_LED
+Bif if_raw 0 V=max(0,I(Vsense))
+Rtau if_raw if_f 1k
+Ctau if_f 0 {tau/1k}
+* Inject photocurrent into base; gated cleanly to zero for reverse Vce
+Bphoto c b I=({CTR}/101)*V(if_f)*0.5*(1+tanh((V(c,e)-0.02)/0.02))
+Q1 c b e TUX_OPTO_NPN
+Rbe b e 10Meg
+Riso k e 10G
+.ends TUX_OPTO_TRANS_CORE
+
+* ---- Transistor-output optocouplers ----
+
+.subckt PC817 a k c e
+X1 a k c e b_int TUX_OPTO_TRANS_CORE CTR=1.0 tau=3u
+.ends PC817
+
+.subckt EL817 a k c e
+X1 a k c e PC817
+.ends EL817
+
+.subckt 4N25 a k c e b
+X1 a k c e b TUX_OPTO_TRANS_CORE CTR=0.5 tau=3u
+.ends 4N25
+
+.subckt 4N26 a k c e b
+X1 a k c e b TUX_OPTO_TRANS_CORE CTR=0.5 tau=3u
+.ends 4N26
+
+.subckt 4N28 a k c e b
+X1 a k c e b TUX_OPTO_TRANS_CORE CTR=0.2 tau=3u
+.ends 4N28
+
+.subckt 4N29 a k c e b
+Vsense a a1 0
+Dled a1 k TUX_OPTO_LED
+Bif if_raw 0 V=max(0,I(Vsense))
+Rtau if_raw if_f 1k
+Ctau if_f 0 5n
+* Darlington effective beta = 20*50 + 20 + 50 = 1070 -> CTR ~ 2.0 (200%)
+Bphoto c b I=(2.0/1070)*V(if_f)*0.5*(1+tanh((V(c,e)-0.05)/0.05))
+Q1 c b b2 TUX_OPTO_DARL1
+Q2 c b2 e TUX_OPTO_DARL2
+Rbe1 b b2 10Meg
+Rbe2 b2 e 500k
+Riso k e 10G
+.ends 4N29
+
+.subckt PC814 a k c e
+Vsense a a1 0
+Dled1 a1 k TUX_OPTO_LED
+Dled2 k a1 TUX_OPTO_LED
+* Smooth magnitude of bidirectional LED current
+Bif if_raw 0 V=sqrt(I(Vsense)*I(Vsense)+1e-18)-1e-9
+Rtau if_raw if_f 1k
+Ctau if_f 0 3n
+Bphoto c b_int I=(0.5/101)*V(if_f)*0.5*(1+tanh((V(c,e)-0.02)/0.02))
+Q1 c b_int e TUX_OPTO_NPN
+Rbe b_int e 10Meg
+Riso k e 10G
+.ends PC814
+
+.subckt 6N136 a k vcc vo gnd
+Vsense a a1 0
+Dled a1 k TUX_OPTO_LED
+Bif if_raw 0 V=max(0,I(Vsense))
+Rtau if_raw if_f 1k
+Ctau if_f 0 200p
+* High-speed photodiode from VCC to NPN base, CTR ~ 40%
+Bphoto vcc b_int I=(0.4/100)*V(if_f)*0.5*(1+tanh((V(vcc,gnd)-1.0)/0.2))*0.5*(1+tanh((V(vo,gnd)-0.02)/0.02))
+Q1 vo b_int gnd TUX_OPTO_NPN
+Rbe b_int gnd 10Meg
+Rvcc vcc gnd 5k
+Riso k gnd 10G
+.ends 6N136
+
+* ---- Logic & gate-drive optocouplers ----
+
+.subckt 6N137 a k vcc vo gnd
+Vsense a a1 0
+Dled a1 k TUX_OPTO_LED
+Bif if_raw 0 V=max(0,I(Vsense))
+* Inverting open-collector logic: If > ~3.5 mA pulls VO low (guaranteed at If >= 5 mA)
+Bsw on_raw 0 V=0.5*(1+tanh((V(if_raw)-3.5e-3)/0.3e-3))*0.5*(1+tanh((V(vcc,gnd)-2.5)/0.3))
+Rd on_raw on_d 1k
+Cd on_d 0 35p
+Bvo vo gnd I=V(vo,gnd)*(V(on_d)/15+1e-8)
+Rvcc vcc gnd 2k
+Riso k gnd 10G
+.ends 6N137
+
+.subckt H11L1 a k vcc vo gnd
+Vsense a a1 0
+Dled a1 k TUX_OPTO_LED
+Bif if_raw 0 V=max(0,I(Vsense))
+* Schmitt-trigger hysteresis: turns ON at If_on ~ 1.6 mA, turns OFF at If_off ~ 1.2 mA
+Bsch tgt 0 V=0.5*(1+tanh((V(if_raw)-(1.6e-3-0.4e-3*V(st)))/0.03e-3))
+Rst tgt st 1k
+Cst st 0 500p
+Bvo vo gnd I=V(vo,gnd)*(V(st)*0.5*(1+tanh((V(vcc,gnd)-2.5)/0.3))/20+1e-8)
+Rvcc vcc gnd 2k
+Riso k gnd 10G
+.ends H11L1
+
+.subckt TUX_TLP_DRV a k vcc vo gnd params: Rout=10 tau=150n
+Vsense a a1 0
+Dled a1 k TUX_OPTO_LED
+Bif if_raw 0 V=max(0,I(Vsense))
+Bdrv drv_raw 0 V=0.5*(1+tanh((V(if_raw)-3.0e-3)/0.4e-3))
+Rd drv_raw drv_d 1k
+Cd drv_d 0 {tau/1k}
+Bvo oi 0 V=V(gnd)+V(drv_d)*V(vcc,gnd)
+Ro oi vo {Rout}
+Rvcc vcc gnd 5k
+Riso k gnd 10G
+.ends TUX_TLP_DRV
+
+.subckt TLP250 a k vcc vo gnd
+X1 a k vcc vo gnd TUX_TLP_DRV Rout=10 tau=150n
+.ends TLP250
+
+.subckt TLP251 a k vcc vo gnd
+X1 a k vcc vo gnd TUX_TLP_DRV Rout=15 tau=250n
+.ends TLP251
+
+* ---- Triac-output optocouplers (random-phase) ----
+
+.subckt TUX_MOC_TRIAC a k mt1 mt2 params: Ift=10m Ih=0.5m Ron=15
+Vsense a a1 0
+Dled a1 k TUX_OPTO_LED
+Bif if_raw 0 V=max(0,I(Vsense))
+Rif if_raw if_f 1k
+Cif if_f 0 200p
+* Sense main-terminal current smoothly
+Vmt mt1 mt1i 0
+Bimt imt 0 V=sqrt(I(Vmt)*I(Vmt)+1e-18)
+* Gate trigger and holding-current detectors
+Bg gate 0 V=0.5*(1+tanh((V(if_f)-{Ift})/(0.12*{Ift})))
+Bh hold 0 V=0.5*(1+tanh((V(imt)-{Ih})/(0.2*{Ih})))
+* Self-latching state in [0, 1]: latches when gate=1, holds while imt > Ih
+Blat lat_t 0 V=1-(1-V(gate))*(1-0.5*(1+tanh((V(lat)-0.4)/0.08))*V(hold))
+Rlat lat_t lat 1k
+Clat lat 0 1n
+* Bidirectional conducting channel between MT1 and MT2
+Bmt mt1i mt2 I=V(mt1i,mt2)*(V(lat)/{Ron}+1e-7)
+Riso k mt1 10G
+.ends TUX_MOC_TRIAC
+
+.subckt MOC3020 a k mt1 mt2
+X1 a k mt1 mt2 TUX_MOC_TRIAC Ift=15m Ih=0.5m Ron=15
+.ends MOC3020
+
+.subckt MOC3021 a k mt1 mt2
+X1 a k mt1 mt2 TUX_MOC_TRIAC Ift=8m Ih=0.5m Ron=15
+.ends MOC3021
+
+.subckt MOC3022 a k mt1 mt2
+X1 a k mt1 mt2 TUX_MOC_TRIAC Ift=5m Ih=0.5m Ron=15
+.ends MOC3022

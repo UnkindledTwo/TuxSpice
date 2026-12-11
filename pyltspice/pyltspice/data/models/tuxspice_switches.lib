@@ -1,0 +1,66 @@
+* TuxSpice mechanical & footswitch behavioural models (ngspice-native):
+*   - SPDT_Switch          (COM A B)
+*   - DPDT_Switch          (COM1 A1 B1 COM2 A2 B2)
+*   - 3PDT_Footswitch      (COM1 A1 B1 COM2 A2 B2 COM3 A3 B3)
+*   - 3PDT_Footswitch_3x3  (1 2 3 4 5 6 7 8 9)  [physical 3x3 lug grid: cols 1-2-3, 4-5-6, 7-8-9; commons 2,5,8]
+*   - 3PDT_Footswitch_Ctrl (COM1 A1 B1 COM2 A2 B2 COM3 A3 B3 CTRL)  [voltage-controlled, V(CTRL)>Vth -> B]
+*
+* Static switches use STATE=0 (position A / bypass) or STATE=1 (position B / engaged),
+* configurable via SpiceLine or .step param.
+* Voltage-controlled switch uses a smooth tanh conductance transition for clean DC/AC/transient convergence.
+
+* ---- Static SPDT pole core ----
+* STATE <= 0.5 -> COM connects to A (Ron), B is open (Roff).
+* STATE >  0.5 -> COM connects to B (Ron), A is open (Roff).
+.subckt TUX_SPDT_POLE com a b params: STATE=0 Ron=10m Roff=100Meg
+Ra com a {if(STATE > 0.5, Roff, Ron)}
+Rb com b {if(STATE > 0.5, Ron, Roff)}
+.ends TUX_SPDT_POLE
+
+* ---- Smooth voltage-controlled SPDT pole core ----
+* Receives normalized switch state V(sw) in [0, 1] from parent subckt:
+*   V(sw) = 0 -> COM-A conducts (Ron), COM-B open (Roff)
+*   V(sw) = 1 -> COM-B conducts (Ron), COM-A open (Roff)
+.subckt TUX_SPDT_CTRL_POLE com a b sw params: Ron=10m Roff=100Meg
+Ba com a I=V(com,a)*(1/{Roff}+(1-V(sw))*(1/{Ron}-1/{Roff}))
+Bb com b I=V(com,b)*(1/{Roff}+V(sw)*(1/{Ron}-1/{Roff}))
+.ends TUX_SPDT_CTRL_POLE
+
+* ---- SPDT Switch (1 pole, 2 throws) ----
+.subckt SPDT_Switch com a b params: STATE=0 Ron=10m Roff=100Meg
+X1 com a b TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+.ends SPDT_Switch
+
+* ---- DPDT Switch (2 poles, 2 throws) ----
+.subckt DPDT_Switch com1 a1 b1 com2 a2 b2 params: STATE=0 Ron=10m Roff=100Meg
+X1 com1 a1 b1 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+X2 com2 a2 b2 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+.ends DPDT_Switch
+
+* ---- 3PDT Footswitch (3 poles, 2 throws, schematic pinout) ----
+.subckt 3PDT_Footswitch com1 a1 b1 com2 a2 b2 com3 a3 b3 params: STATE=0 Ron=10m Roff=100Meg
+X1 com1 a1 b1 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+X2 com2 a2 b2 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+X3 com3 a3 b3 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+.ends 3PDT_Footswitch
+
+* ---- 3PDT Footswitch (physical 3x3 stompbox lug grid 1..9) ----
+* Column 1: 1, 2 (common), 3  |  STATE=0 -> 2-1, STATE=1 -> 2-3
+* Column 2: 4, 5 (common), 6  |  STATE=0 -> 5-4, STATE=1 -> 5-6
+* Column 3: 7, 8 (common), 9  |  STATE=0 -> 8-7, STATE=1 -> 8-9
+.subckt 3PDT_Footswitch_3x3 1 2 3 4 5 6 7 8 9 params: STATE=0 Ron=10m Roff=100Meg
+X1 2 1 3 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+X2 5 4 6 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+X3 8 7 9 TUX_SPDT_POLE STATE={STATE} Ron={Ron} Roff={Roff}
+.ends 3PDT_Footswitch_3x3
+
+* ---- Voltage-Controlled 3PDT Footswitch (for mid-.tran switching) ----
+* V(ctrl) < Vth (default 0.5V) -> position A (bypass)
+* V(ctrl) > Vth (default 0.5V) -> position B (engaged)
+.subckt 3PDT_Footswitch_Ctrl com1 a1 b1 com2 a2 b2 com3 a3 b3 ctrl params: Vth=0.5 Vtrans=0.025 Ron=10m Roff=100Meg
+Rctrl ctrl 0 100Meg
+Bsw sw 0 V=0.5*(1+tanh((V(ctrl)-{Vth})/{Vtrans}))
+X1 com1 a1 b1 sw TUX_SPDT_CTRL_POLE Ron={Ron} Roff={Roff}
+X2 com2 a2 b2 sw TUX_SPDT_CTRL_POLE Ron={Ron} Roff={Roff}
+X3 com3 a3 b3 sw TUX_SPDT_CTRL_POLE Ron={Ron} Roff={Roff}
+.ends 3PDT_Footswitch_Ctrl

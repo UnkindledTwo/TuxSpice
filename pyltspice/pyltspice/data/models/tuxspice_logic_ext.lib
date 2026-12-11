@@ -1,0 +1,403 @@
+* TuxSpice extended digital logic, analog multiplexers, and DAC behavioural models.
+* Written for ngspice: smooth C-infinity behavioural equations for clean DC and transient
+* convergence, self-contained (internal helper subcircuits prefixed TUX_LEXT_ to avoid
+* colliding with tuxspice_74xx.lib or tuxspice_cd4000.lib when co-included).
+*
+* Subcircuits:
+*   74HC08   (A B Y VCC GND)                                   Quad 2-input AND gate
+*   74HC14   (A Y VCC GND)                                     Hex Schmitt-trigger inverter
+*   74HC32   (A B Y VCC GND)                                   Quad 2-input OR gate
+*   74HC86   (A B Y VCC GND)                                   Quad 2-input XOR gate
+*   74HC74   (D CLK _PRE _CLR Q QN VCC GND)                    Dual D flip-flop (active-L _PRE/_CLR)
+*   74HC138  (A B C G1 _G2A _G2B Y0..Y7 VCC GND)               3-to-8 line decoder (active-L outputs)
+*   74HC595  (DS SHCP STCP _MR _OE Q0..Q7 Q7S VCC GND)         8-bit SIPO shift register + latch
+*   CD40106B / CD40106 (A Y VDD VSS)                           Hex Schmitt-trigger inverter
+*   CD4051B  / CD4051  (COM X0..X7 A B C INH VDD VSS)          8-channel analog mux/demux
+*   CD4053B  / CD4053  (COM X0 X1 SEL INH VDD VSS)             2-channel analog mux/demux cell
+*   CD4040B  / CD4040  (CLK RST Q1..Q12 VDD VSS)               12-stage binary ripple counter
+*   DAC0808  (A1..A8 IOUT VREFP VREFM VCC VEE GND)             8-bit multiplying current-output DAC
+
+* ---- internal building blocks ----
+
+.subckt TUX_LEXT_HC_IN in out vcc gnd
+Rin in gnd 100Meg
+B1 out 0 V=0.5*(1+tanh(((V(in,gnd)/max(1,V(vcc,gnd)))-0.5)/0.04))
+.ends TUX_LEXT_HC_IN
+
+.subckt TUX_LEXT_HC_SCHMITT in out vcc gnd params: Vtp=0.63 Vtn=0.35 tau=5n
+Rin in gnd 100Meg
+B1 tgt 0 V=0.5*(1+tanh(((V(in,gnd)/max(1,V(vcc,gnd)))-({Vtp}-({Vtp}-{Vtn})*V(out)))/0.008))
+R1 tgt out 1k
+C1 out 0 {tau/1k}
+.ends TUX_LEXT_HC_SCHMITT
+
+.subckt TUX_LEXT_HC_OUT in out vcc gnd params: Rout=50 tau=11n
+R1 in d 1k
+C1 d 0 {tau/1k}
+B1 oi 0 V=V(gnd)+V(d)*V(vcc,gnd)
+Ro oi out {Rout}
+.ends TUX_LEXT_HC_OUT
+
+* Tri-state 74HC output driver: en=1 drives out through Rout, en=0 is Hi-Z (100 Meg)
+.subckt TUX_LEXT_HC_TRIOUT in en out vcc gnd params: Rout=50 tau=11n
+R1 in d 1k
+C1 d 0 {tau/1k}
+Re en ed 1k
+Ce ed 0 {tau/1k}
+B1 oi 0 V=V(gnd)+V(d)*V(vcc,gnd)
+Bsw oi out I=V(oi,out)*(max(0,min(1,V(ed)))/{Rout}+1e-8)
+Rlk out gnd 1G
+.ends TUX_LEXT_HC_TRIOUT
+
+.subckt TUX_LEXT_CD_IN in out vdd vss
+Rin in vss 100Meg
+B1 out 0 V=0.5*(1+tanh(((V(in,vss)/max(1,V(vdd,vss)))-0.5)/0.04))
+.ends TUX_LEXT_CD_IN
+
+.subckt TUX_LEXT_CD_SCHMITT in out vdd vss params: Vtp=0.63 Vtn=0.35 tau=10n
+Rin in vss 100Meg
+B1 tgt 0 V=0.5*(1+tanh(((V(in,vss)/max(1,V(vdd,vss)))-({Vtp}-({Vtp}-{Vtn})*V(out)))/0.008))
+R1 tgt out 1k
+C1 out 0 {tau/1k}
+.ends TUX_LEXT_CD_SCHMITT
+
+.subckt TUX_LEXT_CD_OUT in out vdd vss params: Rout=300 tau=35n
+R1 in d 1k
+C1 d 0 {tau/1k}
+B1 oi 0 V=V(vss)+V(d)*V(vdd,vss)
+Ro oi out {Rout}
+.ends TUX_LEXT_CD_OUT
+
+* Non-overlapping master-slave D flip-flop core in normalized [0, 1] logic
+* clk is linear normalized [0, 1] (rising-edge triggered); set, rst are active-HIGH
+.subckt TUX_LEXT_DFF_CORE d clk set rst q params: taum=5n taus=5n
+Rc clk ck 1k
+Cc ck 0 5p
+Bcm cm 0 V=0.5*(1+tanh((V(ck)-0.42)/0.02))
+Bcs cs 0 V=0.5*(1+tanh((V(ck)-0.58)/0.02))
+Bm md 0 V=V(set)+(1-V(set))*(1-V(rst))*((1-V(cm))*V(d)+V(cm)*0.5*(1+tanh((V(m)-0.52)/0.07)))
+Rm md m 1k
+Cm m 0 {taum/1k}
+Bs sd 0 V=V(set)+(1-V(set))*(1-V(rst))*(V(cs)*V(m)+(1-V(cs))*0.5*(1+tanh((V(q)-0.52)/0.07)))
+Rs sd q 1k
+Cs q 0 {taus/1k}
+.ends TUX_LEXT_DFF_CORE
+
+* Falling-edge non-overlapping master-slave D flip-flop core in normalized [0, 1] logic
+* clk is linear normalized [0, 1] (falling-edge triggered); set, rst are active-HIGH
+.subckt TUX_LEXT_DFF_FALL d clk set rst q params: taum=5n taus=5n
+Rc clk ck 1k
+Cc ck 0 5p
+* tm=1 (master transparent) when ck>0.58; sh=1 (slave hold) when ck>0.42
+* At ck=0, both tm=0 and sh=0 even during DC source-stepping -> powers up cleanly at q=0
+Btm tm 0 V=0.5*(1+tanh((V(ck)-0.58)/0.02))
+Bsh sh 0 V=0.5*(1+tanh((V(ck)-0.42)/0.02))
+Bm md 0 V=V(set)+(1-V(set))*(1-V(rst))*(V(tm)*V(d)+(1-V(tm))*0.5*(1+tanh((V(m)-0.52)/0.07)))
+Rm md m 1k
+Cm m 0 {taum/1k}
+Bs sd 0 V=V(set)+(1-V(set))*(1-V(rst))*((1-V(sh))*V(m)+V(sh)*0.5*(1+tanh((V(q)-0.52)/0.07)))
+Rs sd q 1k
+Cs q 0 {taus/1k}
+.ends TUX_LEXT_DFF_FALL
+
+* Bilateral analog mux switch element: Ron ~ 150 ohm at 10 V, Roff = 100 Meg
+.subckt TUX_LEXT_MUX_SW a b en vdd vss
+Re en ed 1k
+Ce ed 0 15p
+Bsw a b I=V(a,b)*(0.5*(1+tanh((V(ed)-0.5)/0.05))*max(2,V(vdd,vss)-1)/1350+1e-8)
+.ends TUX_LEXT_MUX_SW
+
+* ============================================================================
+* 1. Extended 74HC Logic
+* ============================================================================
+
+* ---- 74HC08: Quad 2-input AND gate (A B Y VCC GND) ----
+.subckt 74HC08 a b y vcc gnd
+Xa a an vcc gnd TUX_LEXT_HC_IN
+Xb b bn vcc gnd TUX_LEXT_HC_IN
+Bg yn 0 V=V(an)*V(bn)
+Xo yn y vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=11n
+.ends 74HC08
+
+* ---- 74HC14: Hex Schmitt-trigger inverter (A Y VCC GND) ----
+.subckt 74HC14 a y vcc gnd
+Xa a an vcc gnd TUX_LEXT_HC_SCHMITT Vtp=0.63 Vtn=0.35 tau=5n
+Bg yn 0 V=1-V(an)
+Xo yn y vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=11n
+.ends 74HC14
+
+* ---- 74HC32: Quad 2-input OR gate (A B Y VCC GND) ----
+.subckt 74HC32 a b y vcc gnd
+Xa a an vcc gnd TUX_LEXT_HC_IN
+Xb b bn vcc gnd TUX_LEXT_HC_IN
+Bg yn 0 V=V(an)+V(bn)-V(an)*V(bn)
+Xo yn y vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=11n
+.ends 74HC32
+
+* ---- 74HC86: Quad 2-input XOR gate (A B Y VCC GND) ----
+.subckt 74HC86 a b y vcc gnd
+Xa a an vcc gnd TUX_LEXT_HC_IN
+Xb b bn vcc gnd TUX_LEXT_HC_IN
+Bg yn 0 V=V(an)+V(bn)-2*V(an)*V(bn)
+Xo yn y vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=11n
+.ends 74HC86
+
+* ---- 74HC74: Dual D flip-flop with active-LOW _PRE and _CLR ----
+* Pins: D CLK _PRE _CLR Q QN VCC GND
+.subckt 74HC74 d clk pre clr q qn vcc gnd
+Xd d dn vcc gnd TUX_LEXT_HC_IN
+Xpre pre pren vcc gnd TUX_LEXT_HC_IN
+Xclr clr clrn vcc gnd TUX_LEXT_HC_IN
+Rclk clk gnd 100Meg
+Bclk cn 0 V=V(clk,gnd)/max(1,V(vcc,gnd))
+Bset sn 0 V=1-V(pren)
+Brst rn 0 V=1-V(clrn)
+Xff dn cn sn rn qi TUX_LEXT_DFF_CORE taum=5n taus=5n
+* Active-LOW _PRE=0,_CLR=0 drives both Q=1 and QN=1 per 74HC74 datasheet
+Bqn qni 0 V=1-(1-V(rn))*V(qi)
+Xq qi q vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=11n
+Xqn qni qn vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=11n
+.ends 74HC74
+
+* ---- 74HC138: 3-to-8 line decoder / demultiplexer (active-LOW outputs) ----
+* Pins: A B C G1 _G2A _G2B Y0 Y1 Y2 Y3 Y4 Y5 Y6 Y7 VCC GND
+.subckt 74HC138 a b c g1 g2a g2b y0 y1 y2 y3 y4 y5 y6 y7 vcc gnd
+Xa a an vcc gnd TUX_LEXT_HC_IN
+Xb b bn vcc gnd TUX_LEXT_HC_IN
+Xc c cn vcc gnd TUX_LEXT_HC_IN
+Xg1 g1 g1n vcc gnd TUX_LEXT_HC_IN
+Xg2a g2a g2an vcc gnd TUX_LEXT_HC_IN
+Xg2b g2b g2bn vcc gnd TUX_LEXT_HC_IN
+Ben en 0 V=V(g1n)*(1-V(g2an))*(1-V(g2bn))
+By0 ny0 0 V=1-V(en)*(1-V(an))*(1-V(bn))*(1-V(cn))
+By1 ny1 0 V=1-V(en)*V(an)*(1-V(bn))*(1-V(cn))
+By2 ny2 0 V=1-V(en)*(1-V(an))*V(bn)*(1-V(cn))
+By3 ny3 0 V=1-V(en)*V(an)*V(bn)*(1-V(cn))
+By4 ny4 0 V=1-V(en)*(1-V(an))*(1-V(bn))*V(cn)
+By5 ny5 0 V=1-V(en)*V(an)*(1-V(bn))*V(cn)
+By6 ny6 0 V=1-V(en)*(1-V(an))*V(bn)*V(cn)
+By7 ny7 0 V=1-V(en)*V(an)*V(bn)*V(cn)
+Xo0 ny0 y0 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+Xo1 ny1 y1 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+Xo2 ny2 y2 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+Xo3 ny3 y3 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+Xo4 ny4 y4 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+Xo5 ny5 y5 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+Xo6 ny6 y6 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+Xo7 ny7 y7 vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+.ends 74HC138
+
+* ---- 74HC595: 8-bit SIPO shift register with storage latch & 3-state outputs ----
+* Pins: DS SHCP STCP _MR _OE Q0 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q7S VCC GND
+.subckt 74HC595 ds shcp stcp mr oe q0 q1 q2 q3 q4 q5 q6 q7 q7s vcc gnd
+Xds ds dsn vcc gnd TUX_LEXT_HC_IN
+Xmr mr mrn vcc gnd TUX_LEXT_HC_IN
+Xoe oe oen vcc gnd TUX_LEXT_HC_IN
+Rsh shcp gnd 100Meg
+Rst stcp gnd 100Meg
+Bsh shc 0 V=V(shcp,gnd)/max(1,V(vcc,gnd))
+Bst stc 0 V=V(stcp,gnd)/max(1,V(vcc,gnd))
+Brst rst 0 V=1-V(mrn)
+Boe en 0 V=1-V(oen)
+Vzero zero 0 0
+* 8-stage shift register (rising-edge SHCP, active-LOW async _MR)
+Xs0 dsn shc zero rst s0 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xs1 s0  shc zero rst s1 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xs2 s1  shc zero rst s2 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xs3 s2  shc zero rst s3 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xs4 s3  shc zero rst s4 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xs5 s4  shc zero rst s5 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xs6 s5  shc zero rst s6 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xs7 s6  shc zero rst s7 TUX_LEXT_DFF_CORE taum=5n taus=5n
+* 8-stage output storage latch (rising-edge STCP)
+Xl0 s0 stc zero zero l0 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xl1 s1 stc zero zero l1 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xl2 s2 stc zero zero l2 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xl3 s3 stc zero zero l3 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xl4 s4 stc zero zero l4 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xl5 s5 stc zero zero l5 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xl6 s6 stc zero zero l6 TUX_LEXT_DFF_CORE taum=5n taus=5n
+Xl7 s7 stc zero zero l7 TUX_LEXT_DFF_CORE taum=5n taus=5n
+* Tri-state parallel outputs Q0..Q7 (controlled by active-LOW _OE)
+Xq0 l0 en q0 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+Xq1 l1 en q1 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+Xq2 l2 en q2 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+Xq3 l3 en q3 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+Xq4 l4 en q4 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+Xq5 l5 en q5 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+Xq6 l6 en q6 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+Xq7 l7 en q7 vcc gnd TUX_LEXT_HC_TRIOUT Rout=50 tau=14n
+* Serial cascade output Q7S (always active push-pull from shift stage 7)
+Xq7s s7 q7s vcc gnd TUX_LEXT_HC_OUT Rout=50 tau=14n
+.ends 74HC595
+
+* ============================================================================
+* 2. Extended CD4000 CMOS Logic & Analog Multiplexers
+* ============================================================================
+
+* ---- CD40106B / CD40106: Hex Schmitt-trigger inverter (A Y VDD VSS) ----
+.subckt CD40106B a y vdd vss
+Xa a an vdd vss TUX_LEXT_CD_SCHMITT Vtp=0.63 Vtn=0.35 tau=10n
+Bg yn 0 V=1-V(an)
+Xo yn y vdd vss TUX_LEXT_CD_OUT Rout=300 tau=45n
+.ends CD40106B
+
+.subckt CD40106 a y vdd vss
+X1 a y vdd vss CD40106B
+.ends CD40106
+
+* ---- CD4051B / CD4051: 8-channel analog multiplexer/demultiplexer ----
+* Pins: COM X0 X1 X2 X3 X4 X5 X6 X7 A B C INH VDD VSS
+.subckt CD4051B com x0 x1 x2 x3 x4 x5 x6 x7 a b c inh vdd vss
+Xa a an vdd vss TUX_LEXT_CD_IN
+Xb b bn vdd vss TUX_LEXT_CD_IN
+Xc c cn vdd vss TUX_LEXT_CD_IN
+Xinh inh inhn vdd vss TUX_LEXT_CD_IN
+Ben en 0 V=1-V(inhn)
+Be0 e0 0 V=V(en)*(1-V(an))*(1-V(bn))*(1-V(cn))
+Be1 e1 0 V=V(en)*V(an)*(1-V(bn))*(1-V(cn))
+Be2 e2 0 V=V(en)*(1-V(an))*V(bn)*(1-V(cn))
+Be3 e3 0 V=V(en)*V(an)*V(bn)*(1-V(cn))
+Be4 e4 0 V=V(en)*(1-V(an))*(1-V(bn))*V(cn)
+Be5 e5 0 V=V(en)*V(an)*(1-V(bn))*V(cn)
+Be6 e6 0 V=V(en)*(1-V(an))*V(bn)*V(cn)
+Be7 e7 0 V=V(en)*V(an)*V(bn)*V(cn)
+Xsw0 com x0 e0 vdd vss TUX_LEXT_MUX_SW
+Xsw1 com x1 e1 vdd vss TUX_LEXT_MUX_SW
+Xsw2 com x2 e2 vdd vss TUX_LEXT_MUX_SW
+Xsw3 com x3 e3 vdd vss TUX_LEXT_MUX_SW
+Xsw4 com x4 e4 vdd vss TUX_LEXT_MUX_SW
+Xsw5 com x5 e5 vdd vss TUX_LEXT_MUX_SW
+Xsw6 com x6 e6 vdd vss TUX_LEXT_MUX_SW
+Xsw7 com x7 e7 vdd vss TUX_LEXT_MUX_SW
+Rcom com vss 1G
+Rx0 x0 vss 1G
+Rx1 x1 vss 1G
+Rx2 x2 vss 1G
+Rx3 x3 vss 1G
+Rx4 x4 vss 1G
+Rx5 x5 vss 1G
+Rx6 x6 vss 1G
+Rx7 x7 vss 1G
+.ends CD4051B
+
+.subckt CD4051 com x0 x1 x2 x3 x4 x5 x6 x7 a b c inh vdd vss
+X1 com x0 x1 x2 x3 x4 x5 x6 x7 a b c inh vdd vss CD4051B
+.ends CD4051
+
+* ---- CD4053B / CD4053: 2-channel analog multiplexer/demultiplexer cell ----
+* Pins: COM X0 X1 SEL INH VDD VSS
+.subckt CD4053B com x0 x1 sel inh vdd vss
+Xsel sel seln vdd vss TUX_LEXT_CD_IN
+Xinh inh inhn vdd vss TUX_LEXT_CD_IN
+Be0 e0 0 V=(1-V(inhn))*(1-V(seln))
+Be1 e1 0 V=(1-V(inhn))*V(seln)
+Xsw0 com x0 e0 vdd vss TUX_LEXT_MUX_SW
+Xsw1 com x1 e1 vdd vss TUX_LEXT_MUX_SW
+Rcom com vss 1G
+Rx0 x0 vss 1G
+Rx1 x1 vss 1G
+.ends CD4053B
+
+.subckt CD4053 com x0 x1 sel inh vdd vss
+X1 com x0 x1 sel inh vdd vss CD4053B
+.ends CD4053
+
+* ---- CD4040B / CD4040: 12-stage binary ripple counter ----
+* Falling-edge clocked on CLK, active-HIGH asynchronous RST.
+* Pins: CLK RST Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 Q10 Q11 Q12 VDD VSS
+.subckt CD4040B clk rst q1 q2 q3 q4 q5 q6 q7 q8 q9 q10 q11 q12 vdd vss
+Xrst rst rstn vdd vss TUX_LEXT_CD_IN
+Rclk clk vss 100Meg
+Vzero zero 0 0
+* Normalized clock for stage 1 (falling-edge triggered via TUX_LEXT_DFF_FALL)
+Bclk1 c1 0 V=V(clk,vss)/max(1,V(vdd,vss))
+* 12 cascaded falling-edge toggle stages; each stage clocks on the falling edge of previous Q
+Bd1  d1  0 V=1-V(f1)
+Xf1  d1  c1  zero rstn f1  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd2  d2  0 V=1-V(f2)
+Xf2  d2  f1  zero rstn f2  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd3  d3  0 V=1-V(f3)
+Xf3  d3  f2  zero rstn f3  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd4  d4  0 V=1-V(f4)
+Xf4  d4  f3  zero rstn f4  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd5  d5  0 V=1-V(f5)
+Xf5  d5  f4  zero rstn f5  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd6  d6  0 V=1-V(f6)
+Xf6  d6  f5  zero rstn f6  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd7  d7  0 V=1-V(f7)
+Xf7  d7  f6  zero rstn f7  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd8  d8  0 V=1-V(f8)
+Xf8  d8  f7  zero rstn f8  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd9  d9  0 V=1-V(f9)
+Xf9  d9  f8  zero rstn f9  TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd10 d10 0 V=1-V(f10)
+Xf10 d10 f9  zero rstn f10 TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd11 d11 0 V=1-V(f11)
+Xf11 d11 f10 zero rstn f11 TUX_LEXT_DFF_FALL taum=5n taus=5n
+Bd12 d12 0 V=1-V(f12)
+Xf12 d12 f11 zero rstn f12 TUX_LEXT_DFF_FALL taum=5n taus=5n
+* Buffered outputs Q1..Q12
+Xq1  f1  q1  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq2  f2  q2  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq3  f3  q3  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq4  f4  q4  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq5  f5  q5  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq6  f6  q6  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq7  f7  q7  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq8  f8  q8  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq9  f9  q9  vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq10 f10 q10 vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq11 f11 q11 vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+Xq12 f12 q12 vdd vss TUX_LEXT_CD_OUT Rout=300 tau=35n
+.ends CD4040B
+
+.subckt CD4040 clk rst q1 q2 q3 q4 q5 q6 q7 q8 q9 q10 q11 q12 vdd vss
+X1 clk rst q1 q2 q3 q4 q5 q6 q7 q8 q9 q10 q11 q12 vdd vss CD4040B
+.ends CD4040
+
+* ============================================================================
+* 3. Data Converter
+* ============================================================================
+
+* ---- DAC0808: 8-bit multiplying current-output DAC ----
+* Pins: A1 A2 A3 A4 A5 A6 A7 A8 IOUT VREFP VREFM VCC VEE GND
+* A1 is MSB (1/2), A8 is LSB (1/256). Logic threshold ~1.4 V (TTL/CMOS compatible).
+* Reference amplifier holds V(VREFP) ~= V(VREFM) and senses Iref = I(VREFP) into VREFP
+* (set by external Rref from Vref to VREFP, e.g. 10 V / 5 k = 2 mA).
+* IOUT sinks Iref * (A1/2 + A2/4 + A3/8 + A4/16 + A5/32 + A6/64 + A7/128 + A8/256).
+.subckt DAC0808 a1 a2 a3 a4 a5 a6 a7 a8 iout vrefp vrefm vcc vee gnd
+* Quiescent supply paths
+Rvcc vcc gnd 5k
+Rvee gnd vee 5k
+* Reference current sensing: VREFM is high-Z (+), VREFP tracks VREFM with 1 ohm sense R
+Rrefm vrefm gnd 10Meg
+Evref vref_drv 0 vrefm 0 1
+Viref vrefp vref_s 0
+Riref vref_s vref_drv 1
+* Digital inputs A1 (MSB) .. A8 (LSB), TTL/CMOS threshold Vt ~ 1.4 V
+Ra1 a1 gnd 100k
+Ra2 a2 gnd 100k
+Ra3 a3 gnd 100k
+Ra4 a4 gnd 100k
+Ra5 a5 gnd 100k
+Ra6 a6 gnd 100k
+Ra7 a7 gnd 100k
+Ra8 a8 gnd 100k
+Bd1 d1 0 V=0.5*(1+tanh((V(a1,gnd)-1.4)/0.12))
+Bd2 d2 0 V=0.5*(1+tanh((V(a2,gnd)-1.4)/0.12))
+Bd3 d3 0 V=0.5*(1+tanh((V(a3,gnd)-1.4)/0.12))
+Bd4 d4 0 V=0.5*(1+tanh((V(a4,gnd)-1.4)/0.12))
+Bd5 d5 0 V=0.5*(1+tanh((V(a5,gnd)-1.4)/0.12))
+Bd6 d6 0 V=0.5*(1+tanh((V(a6,gnd)-1.4)/0.12))
+Bd7 d7 0 V=0.5*(1+tanh((V(a7,gnd)-1.4)/0.12))
+Bd8 d8 0 V=0.5*(1+tanh((V(a8,gnd)-1.4)/0.12))
+* R-2R binary-weighted sum with ~50 ns settling RC
+Bsum sum 0 V=V(d1)/2+V(d2)/4+V(d3)/8+V(d4)/16+V(d5)/32+V(d6)/64+V(d7)/128+V(d8)/256
+Rset sum sumf 1k
+Cset sumf 0 50p
+* Sinking current output IOUT = Iref * sumf
+Biout iout gnd I=max(0,I(Viref))*V(sumf)
+Rout iout gnd 10Meg
+Cout iout gnd 15p
+.ends DAC0808

@@ -1,0 +1,25 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -96 -64 96 64
+WINDOW 0 0 -80 Center 2
+WINDOW 3 0 0 Center 2
+SYMATTR Value LM2575-5.0
+SYMATTR Prefix X
+SYMATTR SpiceModel LM2575-5.0
+SYMATTR ModelFile tuxspice_robotistan_analog.lib
+SYMATTR Description 1 A, 52 kHz Simple Switcher step-down buck regulator, fixed 5.0 V. TuxSpice behavioural model.
+PIN -96 -32 LEFT 8
+PINATTR PinName VIN
+PINATTR SpiceOrder 1
+PIN 96 -32 RIGHT 8
+PINATTR PinName OUT
+PINATTR SpiceOrder 2
+PIN 0 64 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 3
+PIN 96 32 RIGHT 8
+PINATTR PinName FB
+PINATTR SpiceOrder 4
+PIN -96 32 LEFT 8
+PINATTR PinName ON_OFF
+PINATTR SpiceOrder 5

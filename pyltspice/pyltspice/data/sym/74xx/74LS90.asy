@@ -1,0 +1,50 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -80 -128 80 128
+LINE Normal -80 -104 -68 -96
+LINE Normal -80 -88 -68 -96
+LINE Normal -80 -72 -68 -64
+LINE Normal -80 -56 -68 -64
+WINDOW 0 0 -144 Center 2
+WINDOW 3 0 144 Center 2
+SYMATTR Value 74LS90
+SYMATTR Prefix X
+SYMATTR SpiceModel 74LS90
+SYMATTR ModelFile tuxspice_robotistan_logic.lib
+SYMATTR Description Low-power Schottky TTL decade (divide-by-10) ripple counter (5 V). TuxSpice behavioural model.
+PIN -80 -96 LEFT 16
+PINATTR PinName CKA
+PINATTR SpiceOrder 1
+PIN -80 -64 LEFT 16
+PINATTR PinName CKB
+PINATTR SpiceOrder 2
+PIN -80 -16 LEFT 8
+PINATTR PinName R01
+PINATTR SpiceOrder 3
+PIN -80 16 LEFT 8
+PINATTR PinName R02
+PINATTR SpiceOrder 4
+PIN -80 64 LEFT 8
+PINATTR PinName R91
+PINATTR SpiceOrder 5
+PIN -80 96 LEFT 8
+PINATTR PinName R92
+PINATTR SpiceOrder 6
+PIN 80 -64 RIGHT 8
+PINATTR PinName QA
+PINATTR SpiceOrder 7
+PIN 80 -32 RIGHT 8
+PINATTR PinName QB
+PINATTR SpiceOrder 8
+PIN 80 0 RIGHT 8
+PINATTR PinName QC
+PINATTR SpiceOrder 9
+PIN 80 32 RIGHT 8
+PINATTR PinName QD
+PINATTR SpiceOrder 10
+PIN 80 -96 RIGHT 8
+PINATTR PinName VCC
+PINATTR SpiceOrder 11
+PIN 80 96 RIGHT 8
+PINATTR PinName GND
+PINATTR SpiceOrder 12

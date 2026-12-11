@@ -1,0 +1,226 @@
+* TuxSpice CD4000B/UB-series CMOS logic behavioural macro-models.
+* Written for ngspice: supply-tracking switching thresholds (~0.5*VDD, Schmitt 0.60/0.38*VDD),
+* rail-to-rail output swing between VSS and VDD, realistic output resistance and propagation
+* delay, and smooth C-infinity behavioural equations that converge cleanly from 3 V to 15 V.
+* Multi-gate packages (quad/hex) are one gate per subcircuit (place one symbol per section).
+*
+* Subcircuits (plus short aliases without B/UB suffix):
+*   CD4001B / CD4001   (A B Y VDD VSS)            Quad 2-input NOR gate
+*   CD4011B / CD4011   (A B Y VDD VSS)            Quad 2-input NAND gate
+*   CD4013B / CD4013   (D CLK SET RST Q QN VDD VSS) Dual D-type flip-flop (pos edge, active-H S/R)
+*   CD4017B / CD4017   (CLK INH RST Q0..Q9 CO VDD VSS) Decade counter / divider (10 decoded outputs)
+*   CD4049UB / CD4049  (A Y VDD VSS)              Hex inverting buffer (high drive)
+*   CD4066B / CD4066   (IN OUT CTRL VDD VSS)      Quad bilateral analog switch
+*   CD4069UB / CD4069  (A Y VDD VSS)              Hex unbuffered inverter
+*   CD4070B / CD4070   (A B Y VDD VSS)            Quad 2-input XOR gate
+*   CD4071B / CD4071   (A B Y VDD VSS)            Quad 2-input OR gate
+*   CD4081B / CD4081   (A B Y VDD VSS)            Quad 2-input AND gate
+*   CD4093B / CD4093   (A B Y VDD VSS)            Quad 2-input Schmitt-trigger NAND gate
+
+* ---- internal building blocks ----
+
+* Input slicer: normalizes pin voltage relative to VSS..VDD into [0, 1] logic
+.subckt TUX_CD_IN in out vdd vss
+Rin in vss 100Meg
+B1 out 0 V=0.5*(1+tanh(((V(in,vss)/max(1,V(vdd,vss)))-0.5)/0.04))
+.ends TUX_CD_IN
+
+* Schmitt-trigger input slicer: snap points Vt+ ~ 0.60*VDD, Vt- ~ 0.38*VDD (hysteresis ~ 0.22*VDD)
+.subckt TUX_CD_SCHMITT in out vdd vss params: Vtp=0.63 Vtn=0.35 tau=10n
+Rin in vss 100Meg
+B1 tgt 0 V=0.5*(1+tanh(((V(in,vss)/max(1,V(vdd,vss)))-({Vtp}-({Vtp}-{Vtn})*V(out)))/0.008))
+R1 tgt out 1k
+C1 out 0 {tau/1k}
+.ends TUX_CD_SCHMITT
+
+* Output driver: propagation delay RC + rail-to-rail voltage source through Rout
+.subckt TUX_CD_OUT in out vdd vss params: Rout=300 tau=35n
+R1 in d 1k
+C1 d 0 {tau/1k}
+B1 oi 0 V=V(vss)+V(d)*V(vdd,vss)
+Ro oi out {Rout}
+.ends TUX_CD_OUT
+
+* Non-overlapping master-slave D flip-flop core in normalized [0, 1] logic
+* clk is linear normalized [0, 1]; d, set, rst are [0, 1] logic (set/rst active-HIGH)
+.subckt TUX_CD_DFF_CORE d clk set rst q params: taum=5n taus=5n
+Bcm cm 0 V=0.5*(1+tanh((V(clk)-0.42)/0.02))
+Bcs cs 0 V=0.5*(1+tanh((V(clk)-0.58)/0.02))
+Bm md 0 V=V(set)+(1-V(set))*(1-V(rst))*((1-V(cm))*V(d)+V(cm)*0.5*(1+tanh((V(m)-0.52)/0.07)))
+Rm md m 1k
+Cm m 0 {taum/1k}
+Bs sd 0 V=V(set)+(1-V(set))*(1-V(rst))*(V(cs)*V(m)+(1-V(cs))*0.5*(1+tanh((V(q)-0.52)/0.07)))
+Rs sd q 1k
+Cs q 0 {taus/1k}
+.ends TUX_CD_DFF_CORE
+
+* ---- 2-input logic gates: A B Y VDD VSS ----
+
+.subckt CD4001B a b y vdd vss
+Xa a an vdd vss TUX_CD_IN
+Xb b bn vdd vss TUX_CD_IN
+Bg yn 0 V=(1-V(an))*(1-V(bn))
+Xo yn y vdd vss TUX_CD_OUT Rout=300 tau=35n
+.ends CD4001B
+
+.subckt CD4001 a b y vdd vss
+X1 a b y vdd vss CD4001B
+.ends CD4001
+
+.subckt CD4011B a b y vdd vss
+Xa a an vdd vss TUX_CD_IN
+Xb b bn vdd vss TUX_CD_IN
+Bg yn 0 V=1-V(an)*V(bn)
+Xo yn y vdd vss TUX_CD_OUT Rout=300 tau=35n
+.ends CD4011B
+
+.subckt CD4011 a b y vdd vss
+X1 a b y vdd vss CD4011B
+.ends CD4011
+
+.subckt CD4070B a b y vdd vss
+Xa a an vdd vss TUX_CD_IN
+Xb b bn vdd vss TUX_CD_IN
+Bg yn 0 V=V(an)+V(bn)-2*V(an)*V(bn)
+Xo yn y vdd vss TUX_CD_OUT Rout=300 tau=40n
+.ends CD4070B
+
+.subckt CD4070 a b y vdd vss
+X1 a b y vdd vss CD4070B
+.ends CD4070
+
+.subckt CD4071B a b y vdd vss
+Xa a an vdd vss TUX_CD_IN
+Xb b bn vdd vss TUX_CD_IN
+Bg yn 0 V=V(an)+V(bn)-V(an)*V(bn)
+Xo yn y vdd vss TUX_CD_OUT Rout=300 tau=35n
+.ends CD4071B
+
+.subckt CD4071 a b y vdd vss
+X1 a b y vdd vss CD4071B
+.ends CD4071
+
+.subckt CD4081B a b y vdd vss
+Xa a an vdd vss TUX_CD_IN
+Xb b bn vdd vss TUX_CD_IN
+Bg yn 0 V=V(an)*V(bn)
+Xo yn y vdd vss TUX_CD_OUT Rout=300 tau=35n
+.ends CD4081B
+
+.subckt CD4081 a b y vdd vss
+X1 a b y vdd vss CD4081B
+.ends CD4081
+
+.subckt CD4093B a b y vdd vss
+Xa a an vdd vss TUX_CD_SCHMITT Vtp=0.63 Vtn=0.35 tau=10n
+Xb b bn vdd vss TUX_CD_SCHMITT Vtp=0.63 Vtn=0.35 tau=10n
+Bg yn 0 V=1-V(an)*V(bn)
+Xo yn y vdd vss TUX_CD_OUT Rout=300 tau=45n
+.ends CD4093B
+
+.subckt CD4093 a b y vdd vss
+X1 a b y vdd vss CD4093B
+.ends CD4093
+
+* ---- inverters: A Y VDD VSS ----
+
+.subckt CD4049UB a y vdd vss
+Xa a an vdd vss TUX_CD_IN
+Bg yn 0 V=1-V(an)
+Xo yn y vdd vss TUX_CD_OUT Rout=100 tau=25n
+.ends CD4049UB
+
+.subckt CD4049 a y vdd vss
+X1 a y vdd vss CD4049UB
+.ends CD4049
+
+.subckt CD4069UB a y vdd vss
+Xa a an vdd vss TUX_CD_IN
+Bg yn 0 V=1-V(an)
+Xo yn y vdd vss TUX_CD_OUT Rout=350 tau=25n
+.ends CD4069UB
+
+.subckt CD4069 a y vdd vss
+X1 a y vdd vss CD4069UB
+.ends CD4069
+
+* ---- bilateral analog switch: IN OUT CTRL VDD VSS ----
+
+.subckt CD4066B in out ctrl vdd vss
+Xc ctrl cn vdd vss TUX_CD_IN
+Rc cn cd 1k
+Cc cd 0 15p
+Rin in vss 1G
+Rout out vss 1G
+* Ron tracks supply: ~300 ohm at 5 V, ~133 ohm at 10 V, ~86 ohm at 15 V; Roff = 100 Meg
+Bsw in out I=V(in,out)*(0.5*(1+tanh((V(cd)-0.5)/0.05))*max(2,V(vdd,vss)-1)/1200+1e-8)
+.ends CD4066B
+
+.subckt CD4066 in out ctrl vdd vss
+X1 in out ctrl vdd vss CD4066B
+.ends CD4066
+
+* ---- dual D-type flip-flop (one section): D CLK SET RST Q QN VDD VSS ----
+
+.subckt CD4013B d clk set rst q qn vdd vss
+Xd d dn vdd vss TUX_CD_IN
+Xset set sn vdd vss TUX_CD_IN
+Xrst rst rn vdd vss TUX_CD_IN
+Rclk clk vss 100Meg
+Bclk cn 0 V=V(clk,vss)/max(1,V(vdd,vss))
+Xff dn cn sn rn qi TUX_CD_DFF_CORE taum=5n taus=5n
+* CD4013B truth table: SET=1,RST=1 drives both Q=1 and QN=1
+Bqn qni 0 V=1-(1-V(rn))*V(qi)
+Xq qi q vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xqn qni qn vdd vss TUX_CD_OUT Rout=300 tau=35n
+.ends CD4013B
+
+.subckt CD4013 d clk set rst q qn vdd vss
+X1 d clk set rst q qn vdd vss CD4013B
+.ends CD4013
+
+* ---- decade counter / divider (5-stage Johnson counter):
+*      CLK INH RST Q0 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8 Q9 CO VDD VSS ----
+
+.subckt CD4017B clk inh rst q0 q1 q2 q3 q4 q5 q6 q7 q8 q9 co vdd vss
+Xinh inh inhn vdd vss TUX_CD_IN
+Xrst rst rstn vdd vss TUX_CD_IN
+Rclk clk vss 100Meg
+* internal clock = CLK & !INH (advances on CLK rising when INH=0, or INH falling when CLK=1)
+Bclk clke 0 V=(V(clk,vss)/max(1,V(vdd,vss)))*(1-V(inhn))
+Vzero zero 0 0
+* 5-stage twisted-ring Johnson counter: A <= !E, B <= A, C <= B, D <= C, E <= D
+Bne ne 0 V=1-V(fe)
+Xfa ne clke zero rstn fa TUX_CD_DFF_CORE taum=5n taus=5n
+Xfb fa clke zero rstn fb TUX_CD_DFF_CORE taum=5n taus=5n
+Xfc fb clke zero rstn fc TUX_CD_DFF_CORE taum=5n taus=5n
+Xfd fc clke zero rstn fd TUX_CD_DFF_CORE taum=5n taus=5n
+Xfe fd clke zero rstn fe TUX_CD_DFF_CORE taum=5n taus=5n
+* 10 decoded one-hot outputs + carry-out (CO = !E, high for states 0..4)
+Bq0 nq0 0 V=(1-V(fa))*(1-V(fe))
+Bq1 nq1 0 V=V(fa)*(1-V(fb))
+Bq2 nq2 0 V=V(fb)*(1-V(fc))
+Bq3 nq3 0 V=V(fc)*(1-V(fd))
+Bq4 nq4 0 V=V(fd)*(1-V(fe))
+Bq5 nq5 0 V=V(fa)*V(fe)
+Bq6 nq6 0 V=(1-V(fa))*V(fb)
+Bq7 nq7 0 V=(1-V(fb))*V(fc)
+Bq8 nq8 0 V=(1-V(fc))*V(fd)
+Bq9 nq9 0 V=(1-V(fd))*V(fe)
+Bco nco 0 V=1-V(fe)
+Xq0 nq0 q0 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq1 nq1 q1 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq2 nq2 q2 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq3 nq3 q3 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq4 nq4 q4 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq5 nq5 q5 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq6 nq6 q6 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq7 nq7 q7 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq8 nq8 q8 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xq9 nq9 q9 vdd vss TUX_CD_OUT Rout=300 tau=35n
+Xco nco co vdd vss TUX_CD_OUT Rout=300 tau=35n
+.ends CD4017B
+
+.subckt CD4017 clk inh rst q0 q1 q2 q3 q4 q5 q6 q7 q8 q9 co vdd vss
+X1 clk inh rst q0 q1 q2 q3 q4 q5 q6 q7 q8 q9 co vdd vss CD4017B
+.ends CD4017

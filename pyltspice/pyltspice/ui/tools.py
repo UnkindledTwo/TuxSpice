@@ -6,7 +6,7 @@ A mode stays active until right-click or Esc, exactly as in LTspice.
 import atexit
 
 from PySide6.QtCore import QLineF, QMimeData, QPointF, QRectF, Qt
-from PySide6.QtGui import QCursor, QPen
+from PySide6.QtGui import QBrush, QColor, QCursor, QPen
 from PySide6.QtWidgets import QApplication
 
 from ..model import asc
@@ -109,6 +109,7 @@ class IdleTool(Tool):
                 wire.start = p
                 wire.horizontal_first = None
                 wire._locked_dir = False
+                self.win.status.emit(wire.status)
                 return True
         if ev.button() == Qt.LeftButton and self.win.probe_active():
             objs = self.scene.model_items_at(pos)
@@ -124,8 +125,8 @@ class IdleTool(Tool):
     def move(self, view, ev):
         super().move(view, ev)
         ops = self.scene.op_values
+        objs = self.scene.model_items_at(self.mouse)
         if ops:
-            objs = self.scene.model_items_at(self.mouse)
             net = None
             for o in objs:
                 if isinstance(o, asc.Wire):
@@ -136,10 +137,10 @@ class IdleTool(Tool):
                     break
             if net and net != "0" and f"v({net})".lower() in ops:
                 from ..sim.spicenum import fmt
+                self.win.set_hover("")
                 self.win.status.emit(f"V({net}) = {fmt(ops[f'v({net})'.lower()], 'V', 6)}")
         if self.win.probe_active():
-            pos = self.mouse
-            objs = self.scene.model_items_at(pos)
+            self.win.set_hover("")
             if objs and isinstance(objs[0], asc.SymbolInst):
                 view.viewport().setCursor(self.win.cursors["current"])
                 self.win.status.emit(self.win.probe_hint(objs[0]))
@@ -149,11 +150,32 @@ class IdleTool(Tool):
             else:
                 # LTspice shows a crosshair over a schematic that has simulation results
                 view.viewport().setCursor(self.win.cursors["cross"])
+            return
+        sym = next((o for o in objs if isinstance(o, asc.SymbolInst)), None)
+        if sym is not None:
+            self.win.set_hover(self.win.component_hover_text(sym))
+        else:
+            self.win.set_hover("")
 
     def double_click(self, view, ev):
-        objs = self.scene.model_items_at(self.scene_pos(ev), (asc.SymbolInst,))
-        if objs:
-            self.win.descend(objs[0])
+        if ev.button() != Qt.LeftButton:
+            return
+        pos = self.scene_pos(ev)
+        objs = self.scene.model_items_at(pos)
+        if not objs:
+            return
+        if isinstance(objs[0], asc.SymbolInst):
+            inst = objs[0]
+            from pathlib import Path
+            name = inst.symbol.replace("\\\\", "/").replace("\\", "/").split("/")[-1]
+            if any((Path(d) / f"{name}.asc").exists() for d in self.doc.local_dirs):
+                self.win.descend(inst)
+            elif not self.win.probe_active():
+                self.win.edit_object(inst, ctrl=bool(ev.modifiers() & Qt.ControlModifier), at=pos)
+        elif isinstance(objs[0], asc.Flag):
+            self.win.edit_object(objs[0], at=pos)
+        elif isinstance(objs[0], asc.Wire):
+            self.win.place_label_at(pos)
 
 
 # ---------------------------------------------------------------- placing
@@ -175,8 +197,12 @@ class PlaceTool(Tool):
 
     def activate(self):
         super().activate()
+        vp_pos = self.view.mapFromGlobal(QCursor.pos())
+        if self.view.viewport().rect().contains(vp_pos):
+            self.mouse = self.view.mapToScene(vp_pos)
         self._new_sprite()
         self.view.setFocus()
+        self.win.status.emit(self.status)
 
     def deactivate(self):
         self._clear_items()
@@ -187,7 +213,16 @@ class PlaceTool(Tool):
                 self.scene.removeItem(it)
         self.items = []
 
-    status = ROTATE_HINT
+    def _place_name(self) -> str:
+        for o in self.objs:
+            if isinstance(o, asc.SymbolInst):
+                base = o.symbol.replace("\\\\", "/").replace("\\", "/").rsplit("/", 1)[-1]
+                return base or o.name or self.label
+        return self.label
+
+    @property
+    def status(self):
+        return f"Click to place {self._place_name()} · Ctrl+R Rotate · Ctrl+E Mirror · Esc/Right-click Done"
 
     def _new_sprite(self):
         self.objs = self.factory()
@@ -305,16 +340,160 @@ class PlaceTool(Tool):
             p.drawRect(QRectF(c.x() - 4, c.y() - 4, 8, 8))
 
 
+def _paint_snap_indicator(p, pos: QPointF, target, show_floating=True):
+    """Draw a crisp snap ring + wire/pin highlight when snapped, or an anchor marker when floating."""
+    if target is not None:
+        accent = QColor("#00a859")
+        if target.wire is not None:
+            w = target.wire
+            wpen = QPen(QColor(0, 168, 89, 150))
+            wpen.setCosmetic(True)
+            wpen.setWidthF(3.5)
+            p.setPen(wpen)
+            p.drawLine(QLineF(w.x1, w.y1, w.x2, w.y2))
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(QColor(0, 168, 89, 45)))
+            p.drawEllipse(pos, 9.0, 9.0)
+        ring_pen = QPen(accent)
+        ring_pen.setCosmetic(True)
+        ring_pen.setWidthF(2.0)
+        p.setPen(ring_pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(pos, 7.0, 7.0)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(accent))
+        p.drawEllipse(pos, 2.5, 2.5)
+    elif show_floating:
+        pen = QPen(theme().color("flag_graphic"))
+        pen.setCosmetic(True)
+        pen.setWidthF(1.2)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(pos.x() - 3.5, pos.y() - 3.5, 7.0, 7.0))
+
+
+class LabelPlaceTool(PlaceTool):
+    """Places net labels / GND with magnetic wire & pin snapping and live snap feedback."""
+    cursor = Qt.CrossCursor
+
+    def __init__(self, win, factory, repeat=True, label="Label Net"):
+        super().__init__(win, factory, repeat=repeat, label=label)
+        self.snap_target = None
+        self.snapped_pos = QPointF()
+        self._last_dir = None
+
+    @property
+    def status(self):
+        name = self.objs[0].name if self.objs and isinstance(self.objs[0], asc.Flag) else ""
+        disp = "GND" if name == "0" else (f"'{name}'" if name else "label")
+        if self.snap_target is not None:
+            if self.snap_target.net:
+                return f"Click to attach {disp} to net {self.snap_target.net}  (Esc / Right-click to finish)"
+            return f"Click to attach {disp} to {self.snap_target.kind}  (Esc / Right-click to finish)"
+        return f"Move near a wire or pin to attach {disp}, or click to place  (Esc / Right-click to finish)"
+
+    def _snap_point(self, raw_pos: QPointF) -> QPointF:
+        pt, target = self.view.snap_net(raw_pos)
+        self.snapped_pos = pt
+        self.snap_target = target
+        return pt
+
+    def _make_items(self):
+        self._clear_items()
+        p = self._snap_point(self.mouse)
+        free_dir = self.scene.label_dir_at(int(p.x()), int(p.y()))
+        self._last_dir = free_dir
+        from .items import FlagItem
+        for o in self.objs:
+            if isinstance(o, asc.Flag):
+                it = FlagItem(o, free_dir=free_dir)
+            else:
+                it = self.scene._make_item(o, {})
+            if it is not None:
+                it.set_highlight(False)
+                it.setOpacity(0.85)
+                self.scene.addItem(it)
+                self.items.append(it)
+        for it in self.items:
+            it.setPos(p)
+
+    def _follow(self):
+        p = self._snap_point(self.mouse)
+        free_dir = self.scene.label_dir_at(int(p.x()), int(p.y()))
+        if free_dir != self._last_dir and any(isinstance(o, asc.Flag) and o.name != "0" for o in self.objs):
+            self._make_items()
+        else:
+            for it in self.items:
+                it.setPos(p)
+        self.win.status.emit(self.status)
+
+    def press(self, view, ev):
+        if ev.button() == Qt.RightButton:
+            self.exit()
+            return True
+        if ev.button() != Qt.LeftButton:
+            return False
+        self.mouse = self.scene_pos(ev)
+        p = self._snap_point(self.mouse)
+        self.doc.begin()
+        for o in self.objs:
+            ed.translate(o, int(p.x()), int(p.y()))
+        self.doc.sch.items += self.objs
+        self._clear_items()
+        self.doc.commit(self.label)
+        if self.repeat:
+            self._new_sprite()
+            self.win.status.emit(self.status)
+            view.viewport().update()
+        else:
+            self.exit()
+        return True
+
+    def paint_overlay(self, view, p):
+        _paint_snap_indicator(p, self.snapped_pos, self.snap_target)
+
+
 # ---------------------------------------------------------------- wires
 
 class WireTool(Tool):
     cursor = Qt.BlankCursor      # the full-view crosshair is the cursor, as in LTspice
-    status = ""
 
     def __init__(self, win):
         super().__init__(win)
         self.start = None
         self.horizontal_first = None
+        self.snap_target = None
+        self.snapped_pos = QPointF()
+
+    @property
+    def status(self):
+        if self.start is None:
+            if self.snap_target is not None:
+                net = f" (net {self.snap_target.net})" if self.snap_target.net else ""
+                return f"Click to start wire on {self.snap_target.kind}{net} · Esc/Right-click to exit"
+            return "Click to start wire (snap to pin/wire) · Esc/Right-click to exit"
+        if self.snap_target is not None:
+            net = f" (net {self.snap_target.net})" if self.snap_target.net else ""
+            return f"Click to connect to {self.snap_target.kind}{net} · Esc/Right-click to cancel"
+        return "Click to place corner · Double-click or hit pin to finish"
+
+    def activate(self):
+        super().activate()
+        vp_pos = self.view.mapFromGlobal(QCursor.pos())
+        if self.view.viewport().rect().contains(vp_pos):
+            self.mouse = self.view.mapToScene(vp_pos)
+            self._snap_point(self.mouse)
+        self.win.status.emit(self.status)
+
+    def _snap_point(self, raw_pos: QPointF):
+        from ..model.geometry import GRID
+        scale = max(self.view.transform().m11(), 0.1)
+        radius = max(0.75 * GRID, min(1.25 * GRID, 14.0 / scale))
+        pt, target = self.view.snap_net(raw_pos, max_dist=radius)
+        self.snapped_pos = pt
+        self.snap_target = target
+        return pt, target
 
     def _ortho(self):
         from PySide6.QtWidgets import QApplication
@@ -349,10 +528,11 @@ class WireTool(Tool):
         return any(pr.point == (x, y) for pr in self.scene.conn.pins)
 
     def press(self, view, ev):
-        p = self.view.snap(self.scene_pos(ev))
+        p, _ = self._snap_point(self.scene_pos(ev))
         if ev.button() == Qt.RightButton:
             if self.start is not None:
                 self.start = None
+                self.win.status.emit(self.status)
                 view.viewport().update()
             else:
                 self.exit()
@@ -363,6 +543,8 @@ class WireTool(Tool):
             self.start = p
             self.horizontal_first = None
             self._locked_dir = False
+            self.win.status.emit(self.status)
+            view.viewport().update()
             return True
         if p == self.start:
             return True
@@ -383,29 +565,51 @@ class WireTool(Tool):
         # after a horizontal leg the live wire leaves vertically (and vice versa)
         self.horizontal_first = None if next_dir is None else not next_dir
         self._locked_dir = next_dir is not None
+        self.win.status.emit(self.status)
+        view.viewport().update()
         return True
+
+    def double_click(self, view, ev):
+        if ev.button() != Qt.LeftButton or self.start is None:
+            return
+        p, _ = self._snap_point(self.scene_pos(ev))
+        if p != self.start:
+            route = [(a, b) for a, b in self._route(self.start, p) if a != b]
+            if route:
+                self.doc.begin()
+                for a, b in route:
+                    self.doc.sch.items.append(asc.Wire(int(a.x()), int(a.y()), int(b.x()), int(b.y())))
+                self.doc.commit("Draw Wire")
+        self.start = None
+        self.horizontal_first = None
+        self._locked_dir = False
+        self.win.status.emit(self.status)
+        view.viewport().update()
 
     def move(self, view, ev):
         super().move(view, ev)
+        cur, _ = self._snap_point(self.mouse)
         if self.start is not None:
-            d = self.view.snap(self.mouse) - self.start
+            d = cur - self.start
             if self.horizontal_first is not None and abs(d.x()) < 1 and abs(d.y()) < 1:
                 if not getattr(self, "_locked_dir", False):
                     self.horizontal_first = None
             elif self.horizontal_first is None and (abs(d.x()) >= 1 or abs(d.y()) >= 1):
                 # the first move away from the start point sets which leg comes first
                 self.horizontal_first = abs(d.x()) > abs(d.y())
+        self.win.status.emit(self.status)
         view.viewport().update()
 
     def key(self, view, ev):
         if ev.key() == Qt.Key_Escape and self.start is not None:
             self.start = None
+            self.win.status.emit(self.status)
             view.viewport().update()
             return True
         return super().key(view, ev)
 
     def paint_overlay(self, view, p):
-        cur = self.view.snap(self.mouse)
+        cur, target = self._snap_point(self.mouse)
         pen = QPen(theme().color("wire"))
         pen.setCosmetic(True)
         pen.setWidthF(2)             # the wire being drawn is bold until it is committed
@@ -421,6 +625,8 @@ class WireTool(Tool):
         p.setPen(pen)
         p.drawLine(QLineF(r.left(), cur.y(), r.right(), cur.y()))
         p.drawLine(QLineF(cur.x(), r.top(), cur.x(), r.bottom()))
+        if target is not None:
+            _paint_snap_indicator(p, cur, target, show_floating=False)
 
 
 # ---------------------------------------------------------------- selection-based tools
@@ -712,7 +918,16 @@ class MoveTool(_BoxSelectTool):
                 it.setVisible(False)
         self._follow()
 
+    def _carrying_single_flag(self):
+        return self.carry is not None and len(self.carry) == 1 and isinstance(self.carry[0], asc.Flag)
+
     def _offset(self):
+        if self._carrying_single_flag():
+            f = self.carry[0]
+            pt, target = self.view.snap_net(self.mouse)
+            self._flag_snap = (pt, target)
+            return pt - QPointF(f.x, f.y)
+        self._flag_snap = None
         return self.view.snap(self.mouse) - self.anchor
 
     def _follow(self):
@@ -804,6 +1019,11 @@ class MoveTool(_BoxSelectTool):
 
     def paint_overlay(self, view, p):
         super().paint_overlay(view, p)
+        if self._carrying_single_flag():
+            self._offset()
+            snap = getattr(self, "_flag_snap", None)
+            if snap is not None:
+                _paint_snap_indicator(p, snap[0], snap[1])
         if self.carry is not None and view.mark_unconnected and self.scene.conn is not None:
             d = self._offset()
             pen = QPen(theme().color("unconnected"))

@@ -11,8 +11,6 @@ Positioning: TuxSpice is an LTspice work-alike for Linux. Files stay LTspice fil
 libraries, UI and dialect, and ngspice runs underneath via a translation layer. It's not a KiCad-style
 suite (no PCB) and not a new simulator.
 
-- `LTspice64.msi`: the user's own LTspice installer. Its symbol/model libraries, examples and
-  help are extracted locally and never redistributed or committed.
 - `work/`: scratch output from batch sims (`*.ngspice.cir`, `*.log`, `*.raw`, screenshots). It is disposable.
 - `.venv/`: the project virtualenv. Use `../.venv/bin/python` from inside `pyltspice/`.
 
@@ -37,8 +35,13 @@ suite (no PCB) and not a new simulator.
   (no window / schematic / waveform) and both right-click menus as data; `settings_dialog.py` is
   Tools > Settings (LTspice's ten tabs plus a TuxSpice tab of `tux/*` keys, `SPEC` lists every key with its default and whether LTspice
   remembers it, i.e. shows [*]); plus `schematic_window`/`schematic_view`/`items`/`tools`
-  (editing), `waveform.py` (pyqtgraph plots), dialogs, `theme.py` (LTspice default colors, saved in QSettings),
-  `appearance.py` (light/dark window palettes; icons are lightened for contrast on dark toolbars).
+  (editing, hierarchical cross-probing via `descend_schematic` / `hier_root` / `hier_path`),
+  `symbol_window.py` (`.asy` symbol editor: `SymbolWindow`, `format_asy`/`write_asy`,
+  `create_symbol_from_schematic`; `SymbolType BLOCK` symbols MUST omit `Prefix`/`Value` so real
+  LTspice treats them as hierarchical schematics), `waveform.py` (pyqtgraph plots), `dialogs.py`
+  (incl. `SelectModelDialog` loading `user.*` models via `model_catalog(user_dir=...)`),
+  `theme.py` (LTspice default colors, saved in QSettings), `appearance.py` (light/dark window
+  palettes; icons are lightened for contrast on dark toolbars).
 - `mcp/`: MCP server for AI assistants, mirroring LTspice 26.1's `ltspice-mcp-bridge` (tool names,
   arguments and string-valued JSON replies were captured from the real bridge under Wine). `bridge.py`
   is the stdio server (`pyltspice-mcp`, `python -m pyltspice.mcp`); it attaches to a running window
@@ -54,17 +57,30 @@ suite (no PCB) and not a new simulator.
   `ui/plot_export.py`, `sim/libimport.py` + `ui/model_import.py` (vendor .lib → symbol),
   `ui/autosave.py`, `ui/notify.py`. Their settings are `tux/*` keys on Settings' 11th tab.
   Keep them out of the MCP path (replies must stay byte-compatible with LTspice's).
+
 - `clonegen/`: behavioural clones of encrypted models. `inventory.py` (encrypted file → symbols,
   pins, family from the description, examples), `roles.py` (pin names → roles per channel: VIN, SW,
   FB, EN/UV, TR/SS...), `ltspice.py` (batch runs in LTspice under Wine), `bench.py` (an example
-  netlist as a bench: run it in LTspice and ngspice, measurements), `fit.py` (benches and parameter
-  extraction), `buck.py` (step-down template), `report.py` (overlay PNGs). Output:
-  `config.CLONE_DIR` (`<data>/clones/<file>` + `<file>.json` with the raw measurements, so a
-  template change is re-applied without LTspice: `fit.write_clone(part, meas)`).
-- `data/`: TuxSpice's own parts (package data, not from LTspice): `models/tuxspice.{bjt,dio,mos,jft}`
-  cards and `tuxspice_opamps.lib` (one behavioural core, `TUX_OPAMP`, per-part params) for common
-  parts LTspice lacks, plus `sym/OpAmps/*.asy`. Fitted to datasheet typicals; `tests/test_models.py`
-  simulates every part against those numbers, so add a row there with each new part.
+  netlist as a bench: run it in LTspice and ngspice, measurements), `report.py` (overlay PNGs),
+  and per-family template + fitter pairs: `buck.py`/`fit.py` (step-down & µModules),
+  `boost.py`/`fit_boost.py`, `ldo.py`/`fit_ldo.py`, `opamp.py`/`fit_opamp.py`, and
+  `switch.py`/`fit_switch.py` (analog switches/muxes with automatic black-box truth-table
+  discovery). Batch driver: `scripts/clone_models.py --family <buck|boost|ldo|opamp|switch>`.
+  Output: `config.CLONE_DIR` (`<data>/clones/<file>` + `<file>.json` with raw measurements, so a
+  template change is re-applied without LTspice).
+- `data/`: TuxSpice's own parts (package data, not from LTspice): **197 `.asy` symbols across 17
+  categories** (`74xx`, `Audio`, `CD4000`, `Comparators`, `Connectors`, `DataConv`, `Drivers`,
+  `Interface`, `Memory`, `Misc`, `OpAmps`, `Optos`, `PWM`, `References`, `Regulators`, `Sensors`,
+  `Switches`) and **19 model files**: `models/tuxspice.{bjt,dio,mos,jft}` discrete cards plus 15
+  `tuxspice_*.lib` libraries (op-amps, comparators, regulators/switchers, 555, 74xx, CD4000,
+  drivers, optos, PWM/audio, Robotistan analog/logic/interface catalog, KiCad-style powered &
+  switched 9V DC barrel and 6.3mm TS/TRS audio jacks in `tuxspice_connectors.lib`, and
+  3PDT/DPDT/SPDT footswitches in `tuxspice_switches.lib`). **Real LTspice compatibility rule**:
+  every `tuxspice_*.lib` must run cleanly in BOTH ngspice and real LTspice under Wine — always use
+  `if(cond, a, b)` (never `? :` or `&&`/`||`), `temp` (never `temper`), DC bleed paths on any
+  current-source-only node, and no XSPICE-only primitives. Guarded by `tests/test_ltspice_compat.py`
+  and per-family test suites (`test_models.py`, `test_connectors.py`, `test_footswitches.py`,
+  `test_robotistan_*.py`, `test_direnc_*.py`, `test_more_ics_*.py`).
   `setup_lib.py` + `ui/setup_dialog.py`: first-run extraction of the user's `LTspice64.msi`.
 - Entry points: `pyltspice` → `pyltspice.app:main` (also `python -m pyltspice`); it starts the MCP
   host unless `PYLTSPICE_NO_MCP` is set. `pyltspice-mcp` → `pyltspice.mcp.bridge:main`.
@@ -79,11 +95,12 @@ ngspice comes from the system (`/usr/bin/ngspice`) unless a bundled copy is foun
 ## Commands (run from `pyltspice/`)
 
 ```sh
-../.venv/bin/python -m pytest -q                      # full suite, ~15 s (round-trips every example .asc)
+../.venv/bin/python -m pytest -q                      # full suite, ~35 s (582 tests; round-trips every example .asc)
 ../.venv/bin/python -m pytest -q tests/test_sim.py    # run a single file while iterating
 ../.venv/bin/pip install -e .                         # after changing pyproject.toml / entry points
 timeout 60 ../.venv/bin/python scripts/sim_example.py ../work <asc>  # headless netlist+sim, OK/FAIL
 ../.venv/bin/python scripts/sweep_examples.py ../work/out.tsv [--static] [--mem GB] <dir|asc...>  # parallel sweep: OK/FAIL/TIMEOUT/ENCRYPTED, resumable; jobs sized to free RAM
+../.venv/bin/python scripts/clone_models.py --family <buck|boost|ldo|opamp|switch> --out ../work/clones.tsv  # parallel clonegen batch runner
 ../.venv/bin/python scripts/render_png.py <asc> <png>           # render schematic to PNG
 QT_QPA_PLATFORM=offscreen ../.venv/bin/python scripts/gui_smoke.py ...  # drive GUI headlessly + screenshot
 ../.venv/bin/python scripts/install_desktop.py [--remove]      # launcher, icon, .asc/.raw association (~/.local/share)
@@ -140,14 +157,7 @@ QT_QPA_PLATFORM=offscreen ../.venv/bin/python scripts/gui_smoke.py ...  # drive 
   LTspice under Wine. Never decompile or disassemble `LTspice.exe`, and don't copy its bitmaps
   (toolbar icons are drawn in `ui/icons.py`). The app is TuxSpice, never "LTspice".
 - Where LTspice behaviour is undocumented (e.g. PHASEDET), infer it from parameter names and the
-  examples, say so in the docstring, and verify the direction/sign with a test.
-- About 3k of the ~5k files in `lib/sub` are encrypted ADI models (`<Binary File>` header). Never try
-  to decrypt them. 3322 of the 4365 bundled examples depend on one. They are being replaced by
-  behavioural *clones* (`clonegen/`, below): black-box fits to what the encrypted model does when
-  the user's own LTspice runs it. `ltcompat.clone_for` includes `<data>/clones/<file>` in place of
-  the encrypted file when one exists; otherwise it's still reported as unsupported
-  (`ltcompat.scan_definitions`). Clones are generated locally, like the extracted library, and
-  never committed or redistributed.
+
 - Every LTspice `A` device type in `lib/sym` is emulated in `sim/adevices.py` (OTA as B sources;
   gates, flip-flops, PHASEDET and COUNTER via XSPICE; Schmitt/S&H/VCO/varistor behavioural). The
   differential Schmitt symbols netlist as plain SCHMITT with in+/in- on pins 1/2. COUNTER is
@@ -238,6 +248,17 @@ QT_QPA_PLATFORM=offscreen ../.venv/bin/python scripts/gui_smoke.py ...  # drive 
   `NoJacob` on B sources is dropped. Model parameters may be comma-separated (`D(Ron=1k, Roff=1T)`).
 - Non-ASCII characters in netlists/libraries (`M§Q6`, `10Ω`) are mapped to ASCII (`ascii_only`);
   ngspice rejects them.
+- Unbalanced `.model` parentheses (e.g. `LTC7.lib:1948`) caused ngspice-42 to OOM; fixed in
+  `adevices.rewrite_vdmos` / `_model_params` and `ltcompat.fix_expressions`.
+- `G`/`E` controlled-source `table(...)` and `table=(...)` (including parenthesized pairs) are
+  handled in `adevices.convert_table` and skipped by behavioral `expand_table_calls`.
+- Relative PWL timestamps (`+1n`, `+250u`) on `V`/`I` sources are resolved to cumulative times in
+  `ltcompat._resolve_pwl_relative`.
+- `runner.hierarchical_prefixes` detects hierarchical `.asc`+`.asy` subcircuit instances so
+  `keep_vector` always retains their voltages/currents for cross-probing even when Save Defaults
+  hides library subcircuit internals.
+- `ltcompat.model_catalog(user_dir=...)` and `_is_known_model` include `user.{dio,bjt,mos,jft}`
+  cached by `(filename, st_mtime_ns, st_size)`.
 - Non-converging runs are retried with relaxed options, each retry capped at `RETRY_TIMEOUT` (30 s).
 
 ## Status
@@ -247,7 +268,3 @@ finishing or reprioritizing work.
 
 - `pyltspice/docs/ui_spec.md` tracks every LTspice menu/shortcut/behaviour with its source (help page
   or recollection) and implementation status. Update it when adding UI.
-- Re-measure simulation compatibility with `scripts/sweep_examples.py` (or `sim_example.py` for a
-  few files); latest numbers are in PLAN.md and README. Applications: of the 1043 examples without
-  encrypted models, 929 run (was 608 at the start of this pass); the 114 left are listed by cause
-  in PLAN.md.

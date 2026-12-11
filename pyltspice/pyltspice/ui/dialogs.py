@@ -190,7 +190,9 @@ class NetLabelDialog(QDialog):
         grid.addWidget(pic, 2, 0)
         self.name = QComboBox()
         self.name.setEditable(True)
+        self.name.setInsertPolicy(QComboBox.NoInsert)
         self.name.setMinimumWidth(130)
+        self.name.lineEdit().returnPressed.connect(self.accept)
         grid.addWidget(self.name, 2, 1, 1, 2)
         grid.addWidget(QLabel("Port Type:"), 3, 0, 1, 2, Qt.AlignRight)
         self.port = QComboBox()
@@ -226,10 +228,19 @@ class NetLabelDialog(QDialog):
         self.name.lineEdit().selectAll()
         popup_at_cursor(self)
 
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if self.opts["none"].isChecked():
+            self.name.setFocus()
+            self.name.lineEdit().selectAll()
+
     def set_names(self, names):
         cur = self.name.currentText()
         self.name.addItems(sorted(set(names)))
         self.name.setEditText(cur)
+        if self.opts["none"].isChecked():
+            self.name.setFocus()
+            self.name.lineEdit().selectAll()
 
     def apply_to(self, flag: asc.Flag):
         name = self.name.currentText().strip()
@@ -378,11 +389,14 @@ class DevicePicker(QDialog):
     def __init__(self, parent, kind, only=None, current=""):
         super().__init__(parent)
         from ..sim.ltcompat import model_catalog
+        from .settings_dialog import get as _get_setting
         title, self.cols = self.KINDS[kind]
         self.setWindowTitle(f"Select {title}")
         kinds = {"bjt": ("npn", "pnp"), "dio": ("d",), "mos": ("vdmos",), "jft": ("njf", "pjf")}[kind]
+        user_dir_s = _get_setting("paths/user_dir")
+        user_dir = Path(user_dir_s).expanduser() if user_dir_s else None
         self.rows = []
-        for part in model_catalog():
+        for part in model_catalog(user_dir=user_dir):
             if part["kind"] not in kinds:
                 continue
             pr = part["params"]

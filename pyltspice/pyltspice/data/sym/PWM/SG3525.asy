@@ -1,0 +1,58 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -112 -144 112 144
+WINDOW 0 0 -160 Center 2
+WINDOW 3 0 0 Center 2
+SYMATTR Value SG3525
+SYMATTR Prefix X
+SYMATTR SpiceModel SG3525
+SYMATTR ModelFile tuxspice_robotistan_analog.lib
+SYMATTR Description Push-pull dual-output PWM controller, 5.1 V VREF, CT/RT osc, soft-start, shutdown, dead time. TuxSpice behavioural model.
+PIN -112 -112 LEFT 8
+PINATTR PinName INV
+PINATTR SpiceOrder 1
+PIN -112 -80 LEFT 8
+PINATTR PinName NI
+PINATTR SpiceOrder 2
+PIN -112 -48 LEFT 8
+PINATTR PinName SYNC
+PINATTR SpiceOrder 3
+PIN -112 -16 LEFT 8
+PINATTR PinName OSC
+PINATTR SpiceOrder 4
+PIN -112 16 LEFT 8
+PINATTR PinName CT
+PINATTR SpiceOrder 5
+PIN -112 48 LEFT 8
+PINATTR PinName RT
+PINATTR SpiceOrder 6
+PIN -112 80 LEFT 8
+PINATTR PinName DISCH
+PINATTR SpiceOrder 7
+PIN -112 112 LEFT 8
+PINATTR PinName SS
+PINATTR SpiceOrder 8
+PIN 112 112 RIGHT 8
+PINATTR PinName COMP
+PINATTR SpiceOrder 9
+PIN 112 80 RIGHT 8
+PINATTR PinName SD
+PINATTR SpiceOrder 10
+PIN 112 -32 RIGHT 8
+PINATTR PinName OUTA
+PINATTR SpiceOrder 11
+PIN 0 144 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 12
+PIN 32 -144 TOP 8
+PINATTR PinName VC
+PINATTR SpiceOrder 13
+PIN 112 32 RIGHT 8
+PINATTR PinName OUTB
+PINATTR SpiceOrder 14
+PIN -32 -144 TOP 8
+PINATTR PinName VIN
+PINATTR SpiceOrder 15
+PIN 112 -96 RIGHT 8
+PINATTR PinName VREF
+PINATTR SpiceOrder 16

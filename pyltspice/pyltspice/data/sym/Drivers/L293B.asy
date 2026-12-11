@@ -1,0 +1,49 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -96 -112 96 112
+WINDOW 0 0 -128 Center 2
+WINDOW 3 0 128 Center 2
+SYMATTR Value L293B
+SYMATTR Prefix X
+SYMATTR SpiceModel L293B
+SYMATTR ModelFile tuxspice_robotistan_interface.lib
+SYMATTR Description Quad half-H motor driver without internal clamp diodes (1 A/ch, up to 36 V). TuxSpice model.
+PIN -96 -80 LEFT 8
+PINATTR PinName EN12
+PINATTR SpiceOrder 1
+PIN -96 -48 LEFT 8
+PINATTR PinName IN1
+PINATTR SpiceOrder 2
+PIN -96 -16 LEFT 8
+PINATTR PinName IN2
+PINATTR SpiceOrder 3
+PIN 96 -48 RIGHT 8
+PINATTR PinName OUT1
+PINATTR SpiceOrder 4
+PIN 96 -16 RIGHT 8
+PINATTR PinName OUT2
+PINATTR SpiceOrder 5
+PIN -96 16 LEFT 8
+PINATTR PinName EN34
+PINATTR SpiceOrder 6
+PIN -96 48 LEFT 8
+PINATTR PinName IN3
+PINATTR SpiceOrder 7
+PIN -96 80 LEFT 8
+PINATTR PinName IN4
+PINATTR SpiceOrder 8
+PIN 96 16 RIGHT 8
+PINATTR PinName OUT3
+PINATTR SpiceOrder 9
+PIN 96 48 RIGHT 8
+PINATTR PinName OUT4
+PINATTR SpiceOrder 10
+PIN -32 -112 TOP 8
+PINATTR PinName VCC1
+PINATTR SpiceOrder 11
+PIN 32 -112 TOP 8
+PINATTR PinName VCC2
+PINATTR SpiceOrder 12
+PIN 0 112 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 13

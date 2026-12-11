@@ -1,0 +1,729 @@
+* TuxSpice Robotistan interface, motor/MOSFET driver, mixed-signal, RTC, and memory macro-models.
+* Smooth, fast-converging ngspice-native behavioural models (all internal helpers prefixed TUX_RI_*).
+*
+* Included parts:
+*   Motor & MOSFET Drivers:
+*     - TC4427, TC427        (INA INB OUTA OUTB VDD GND)
+*     - L293B                (EN12 IN1 IN2 OUT1 OUT2 EN34 IN3 IN4 OUT3 OUT4 VCC1 VCC2 GND)
+*     - L9110S               (IA IB OA OB VCC GND)
+*     - A3955                (PHASE ENABLE VREF SENSE OUTA OUTB VBB VDD GND)
+*   RS-485 / RS-232 / Line Drivers & Receivers:
+*     - MAX485, MAX487, MAX1483, MAX1487, SN75176  (RO RE_B DE DI GND A B VCC)
+*     - MAX232, MAX3232      (T1IN T2IN R1OUT R2OUT T1OUT T2OUT R1IN R2IN VCC GND)
+*     - DS14C88              (IN OUT VDD VSS GND)
+*     - DS14C89              (IN OUT VCC GND)
+*     - AM26C32, 26C32       (INP INN EN EN_B OUT VCC GND)
+*   Mixed-Signal / Telecom / Display:
+*     - MCP3008              (CH0..CH7 VREF AGND DGND VDD CLK DIN DOUT CS_B)
+*     - CM8870               (INP INN GS VREF STQ Q1 Q2 Q3 Q4 TOE VDD VSS)
+*     - MAX7219, XD7219      (DIN CLK LOAD DOUT ISET SEG_A..SEG_G SEG_DP DIG0..DIG7 VCC GND)
+*   RTC & Memory:
+*     - DS1307               (X1 X2 VBAT GND SDA SCL SQW VCC)
+*     - DS1302               (VCC1 VCC2 X1 X2 GND CE IO SCLK)
+*     - AT24C01, AT24C02, AT24C04, AT24C32, AT24C64, AT24C128  (A0 A1 A2 WP SDA SCL VCC GND)
+*     - 93C46                (CS SK DI DO VCC GND)
+*     - 27C32, 27C64, 27C1001  (CE_B OE_B A0 A1 A2 A3 D0 D1 D2 D3 D4 D5 D6 D7 VCC GND)
+*     - 28C256, 28F020         (CE_B OE_B WE_B A0 A1 A2 A3 D0 D1 D2 D3 D4 D5 D6 D7 VCC GND)
+
+* ============================================================================
+* 1. MOTOR & MOSFET DRIVERS
+* ============================================================================
+
+.model TUX_RI_DCLAMP D(Is=1e-11 N=1.2 Rs=0.25 Cjo=20p Bv=60 Ibv=1m)
+
+* ---- Dual 1.5 A non-inverting high-speed MOSFET driver channel ----
+.subckt TUX_RI_MOSDRV_CH in out vdd gnd params: Ipeak=1.5 Rout=7.0 tau=12n
+Rin in gnd 100k
+Bsw sw_d 0 V=0.5*(1+tanh((V(in,gnd)-1.5)/0.12))*0.5*(1+tanh((V(vdd,gnd)-3.8)/0.3))
+Rsw sw_d sw 1k
+Csw sw 0 {tau/1k}
+Bswf swf 0 V=0.5*(1+tanh((V(sw)-0.5)/0.05))
+Bvsrc vsrc 0 V=0.5*(V(vdd,out)+sqrt(V(vdd,out)**2+1e-6))
+Bvsnk vsnk 0 V=0.5*(V(out,gnd)+sqrt(V(out,gnd)**2+1e-6))
+Bsrc vdd out I=V(swf)*{Ipeak}*tanh(V(vsrc)/({Rout}*{Ipeak}))
+Bsnk out gnd I=(1-V(swf))*{Ipeak}*tanh(V(vsnk)/({Rout}*{Ipeak}))
+Rbleed out gnd 10Meg
+.ends TUX_RI_MOSDRV_CH
+
+* ---- TC4427: Dual 1.5 A high-speed non-inverting MOSFET driver (~25 ns) ----
+* Pins: INA INB OUTA OUTB VDD GND
+.subckt TC4427 ina inb outa outb vdd gnd
+Xa ina outa vdd gnd TUX_RI_MOSDRV_CH Ipeak=1.5 Rout=7.0 tau=12n
+Xb inb outb vdd gnd TUX_RI_MOSDRV_CH Ipeak=1.5 Rout=7.0 tau=12n
+Biq vdd gnd I=0.6m*0.5*(1+tanh((V(vdd,gnd)-3.0)/0.5))
+.ends TC4427
+
+* ---- TC427: Dual 1.5 A high-speed non-inverting MOSFET driver (~30 ns) ----
+* Pins: INA INB OUTA OUTB VDD GND
+.subckt TC427 ina inb outa outb vdd gnd
+Xa ina outa vdd gnd TUX_RI_MOSDRV_CH Ipeak=1.5 Rout=8.0 tau=15n
+Xb inb outb vdd gnd TUX_RI_MOSDRV_CH Ipeak=1.5 Rout=8.0 tau=15n
+Biq vdd gnd I=0.6m*0.5*(1+tanh((V(vdd,gnd)-3.0)/0.5))
+.ends TC427
+
+* ---- L293B: Quad half-H motor driver without internal clamp diodes (1 A/ch) ----
+* Pins: EN12 IN1 IN2 OUT1 OUT2 EN34 IN3 IN4 OUT3 OUT4 VCC1 VCC2 GND
+.subckt TUX_RI_L293B_HALF in en out vcc1 vcc2 gnd
+Rin in gnd 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc1,gnd)-3.5)/0.3))
+Ben en_s 0 V=V(vok)*0.5*(1+tanh((V(en,gnd)-1.5)/0.15))
+Bin in_s 0 V=0.5*(1+tanh((V(in,gnd)-1.5)/0.15))
+Bhs_d hs_d 0 V=V(en_s)*V(in_s)
+Rhs hs_d hs 1k
+Chs hs 0 100p
+Bls_d ls_d 0 V=V(en_s)*(1-V(in_s))
+Rls ls_d ls 1k
+Cls ls 0 100p
+Bvhs vhs 0 V=0.5*((V(vcc2,out)-1.4)+sqrt((V(vcc2,out)-1.4)**2+0.005))
+Bvls vls 0 V=0.5*((V(out,gnd)-1.2)+sqrt((V(out,gnd)-1.2)**2+0.005))
+Bhs vcc2 out I=V(hs)*1.2*tanh(V(vhs)/(0.5*1.2))
+Bls out gnd I=V(ls)*1.2*tanh(V(vls)/(0.5*1.2))
+Roff out gnd 10Meg
+.ends TUX_RI_L293B_HALF
+
+.subckt L293B en12 in1 in2 out1 out2 en34 in3 in4 out3 out4 vcc1 vcc2 gnd
+Ren12 en12 gnd 100k
+Ren34 en34 gnd 100k
+X1 in1 en12 out1 vcc1 vcc2 gnd TUX_RI_L293B_HALF
+X2 in2 en12 out2 vcc1 vcc2 gnd TUX_RI_L293B_HALF
+X3 in3 en34 out3 vcc1 vcc2 gnd TUX_RI_L293B_HALF
+X4 in4 en34 out4 vcc1 vcc2 gnd TUX_RI_L293B_HALF
+Biq1 vcc1 gnd I=16m*0.5*(1+tanh((V(vcc1,gnd)-3.5)/0.3))
+Biq2 vcc2 gnd I=2m*0.5*(1+tanh((V(vcc2,gnd)-2.0)/0.5))
+.ends L293B
+
+* ---- L9110S: Compact 8-pin H-bridge motor driver (800 mA, 2.5-12 V) ----
+* Pins: IA IB OA OB VCC GND
+.subckt L9110S ia ib oa ob vcc gnd
+Ria ia gnd 100k
+Rib ib gnd 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-2.2)/0.25))
+Bia ia_s 0 V=0.5*(1+tanh((V(ia,gnd)-1.4)/0.15))
+Bib ib_s 0 V=0.5*(1+tanh((V(ib,gnd)-1.4)/0.15))
+* Channel A half-bridge
+Bha_d ha_d 0 V=V(vok)*V(ia_s)
+Rha ha_d ha 1k
+Cha ha 0 80p
+Bla_d la_d 0 V=V(vok)*(1-V(ia_s))
+Rla la_d la 1k
+Cla la 0 80p
+Bvha vha 0 V=0.5*((V(vcc,oa)-0.4)+sqrt((V(vcc,oa)-0.4)**2+0.004))
+Bvla vla 0 V=0.5*((V(oa,gnd)-0.4)+sqrt((V(oa,gnd)-0.4)**2+0.004))
+Bha vcc oa I=V(ha)*1.0*tanh(V(vha)/(0.5*1.0))
+Bla oa gnd I=V(la)*1.0*tanh(V(vla)/(0.5*1.0))
+Dha oa vcc TUX_RI_DCLAMP
+Dla gnd oa TUX_RI_DCLAMP
+Roa oa gnd 10Meg
+* Channel B half-bridge
+Bhb_d hb_d 0 V=V(vok)*V(ib_s)
+Rhb hb_d hb 1k
+Chb hb 0 80p
+Blb_d lb_d 0 V=V(vok)*(1-V(ib_s))
+Rlb lb_d lb 1k
+Clb lb 0 80p
+Bvhb vhb 0 V=0.5*((V(vcc,ob)-0.4)+sqrt((V(vcc,ob)-0.4)**2+0.004))
+Bvlb vlb 0 V=0.5*((V(ob,gnd)-0.4)+sqrt((V(ob,gnd)-0.4)**2+0.004))
+Bhb vcc ob I=V(hb)*1.0*tanh(V(vhb)/(0.5*1.0))
+Blb ob gnd I=V(lb)*1.0*tanh(V(vlb)/(0.5*1.0))
+Dhb ob vcc TUX_RI_DCLAMP
+Dlb gnd ob TUX_RI_DCLAMP
+Rob ob gnd 10Meg
+Biq vcc gnd I=0.5m*V(vok)
+.ends L9110S
+
+* ---- A3955: Full-bridge PWM motor driver with current regulation (1.5 A) ----
+* Pins: PHASE ENABLE VREF SENSE OUTA OUTB VBB VDD GND
+* ENABLE=H activates bridge; PHASE=H -> OUTA=H/OUTB=L, PHASE=L -> OUTA=L/OUTB=H.
+* Low-side current returns through SENSE; current regulates smoothly at V(SENSE) ~ V(VREF)/8.
+.subckt A3955 phase enable vref sense outa outb vbb vdd gnd
+Rph phase gnd 100k
+Ren enable gnd 100k
+Rvref vref gnd 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vdd,gnd)-3.5)/0.3))
+Ben en_s 0 V=V(vok)*0.5*(1+tanh((V(enable,gnd)-1.5)/0.15))
+Bph ph_s 0 V=0.5*(1+tanh((V(phase,gnd)-1.5)/0.15))
+* Smooth current-limit regulation: Vtrip = V(VREF,GND)/8
+Bvtrip vtrip 0 V=0.5*((V(vref,gnd)/8-0.01)+sqrt((V(vref,gnd)/8-0.01)**2+1e-5))+0.01
+Bclim_d clim_d 0 V=0.5*(1-tanh((V(sense,gnd)-V(vtrip))/0.015))
+Rclim clim_d clim 1k
+Cclim clim 0 200p
+* Bridge gate drives
+Bha_d ha_d 0 V=V(en_s)*V(ph_s)*V(clim)
+Rha ha_d ha 1k
+Cha ha 0 100p
+Bla_d la_d 0 V=V(en_s)*(1-V(ph_s))
+Rla la_d la 1k
+Cla la 0 100p
+Bhb_d hb_d 0 V=V(en_s)*(1-V(ph_s))*V(clim)
+Rhb hb_d hb 1k
+Chb hb 0 100p
+Blb_d lb_d 0 V=V(en_s)*V(ph_s)
+Rlb lb_d lb 1k
+Clb lb 0 100p
+* Power stages (low-side returns through SENSE pin)
+Bvha vha 0 V=0.5*((V(vbb,outa)-0.8)+sqrt((V(vbb,outa)-0.8)**2+0.004))
+Bvla vla 0 V=0.5*((V(outa,sense)-0.6)+sqrt((V(outa,sense)-0.6)**2+0.004))
+Bha vbb outa I=V(ha)*1.8*tanh(V(vha)/(0.4*1.8))
+Bla outa sense I=V(la)*1.8*tanh(V(vla)/(0.4*1.8))
+Dha outa vbb TUX_RI_DCLAMP
+Dla sense outa TUX_RI_DCLAMP
+Bvhb vhb 0 V=0.5*((V(vbb,outb)-0.8)+sqrt((V(vbb,outb)-0.8)**2+0.004))
+Bvlb vlb 0 V=0.5*((V(outb,sense)-0.6)+sqrt((V(outb,sense)-0.6)**2+0.004))
+Bhb vbb outb I=V(hb)*1.8*tanh(V(vhb)/(0.4*1.8))
+Blb outb sense I=V(lb)*1.8*tanh(V(vlb)/(0.4*1.8))
+Dhb outb vbb TUX_RI_DCLAMP
+Dlb sense outb TUX_RI_DCLAMP
+Roa outa gnd 10Meg
+Rob outb gnd 10Meg
+Rsns sense gnd 10Meg
+Biq_dd vdd gnd I=4m*V(vok)
+Biq_bb vbb gnd I=2m*0.5*(1+tanh((V(vbb,gnd)-4.0)/0.5))
+.ends A3955
+
+* ============================================================================
+* 2. RS-485 / RS-232 / LINE DRIVERS & RECEIVERS
+* ============================================================================
+
+* ---- RS-485 half-duplex transceiver core ----
+* Pins: RO RE_B DE DI GND A B VCC
+.subckt TUX_RI_RS485 ro re_b de di gnd a b vcc params: tau_tx=15n Rin_bus=12k
+Rde de gnd 100k
+Rre re_b vcc 100k
+Rdi di gnd 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-3.5)/0.3))
+Bde de_s 0 V=V(vok)*0.5*(1+tanh((V(de,gnd)-1.4)/0.15))
+Bre re_s 0 V=V(vok)*0.5*(1-tanh((V(re_b,gnd)-1.4)/0.15))
+Bdi di_s 0 V=0.5*(1+tanh((V(di,gnd)-1.4)/0.15))
+* Slew-rate controlled TX drive
+Btx_d tx_d 0 V=V(di_s)
+Rtx tx_d tx 1k
+Ctx tx 0 {tau_tx/1k}
+* Differential output driver (A, B; High-Z when DE=0)
+Bva_h va_h 0 V=0.5*((V(vcc,a)-0.4)+sqrt((V(vcc,a)-0.4)**2+0.002))
+Bva_l va_l 0 V=0.5*((V(a,gnd)-0.4)+sqrt((V(a,gnd)-0.4)**2+0.002))
+Bda_h vcc a I=V(de_s)*V(tx)*0.25*tanh(V(va_h)/(18*0.25))
+Bda_l a gnd I=V(de_s)*(1-V(tx))*0.25*tanh(V(va_l)/(18*0.25))
+Bvb_h vb_h 0 V=0.5*((V(vcc,b)-0.4)+sqrt((V(vcc,b)-0.4)**2+0.002))
+Bvb_l vb_l 0 V=0.5*((V(b,gnd)-0.4)+sqrt((V(b,gnd)-0.4)**2+0.002))
+Bdb_h vcc b I=V(de_s)*(1-V(tx))*0.25*tanh(V(vb_h)/(18*0.25))
+Bdb_l b gnd I=V(de_s)*V(tx)*0.25*tanh(V(vb_l)/(18*0.25))
+* Bus input impedance & capacitance
+Ra_in a gnd {Rin_bus}
+Rb_in b gnd {Rin_bus}
+Ca_in a gnd 10p
+Cb_in b gnd 10p
+* Differential receiver (+/-200 mV sensitivity, tri-state RO on RE_B)
+Brx_d rx_d 0 V=0.5*(1+tanh(V(a,b)/0.04))
+Rrx rx_d rx 1k
+Crx rx 0 20p
+Bvro_h vro_h 0 V=0.5*(V(vcc,ro)+sqrt(V(vcc,ro)**2+1e-6))
+Bvro_l vro_l 0 V=0.5*(V(ro,gnd)+sqrt(V(ro,gnd)**2+1e-6))
+Bro_h vcc ro I=V(re_s)*V(rx)*0.025*tanh(V(vro_h)/(50*0.025))
+Bro_l ro gnd I=V(re_s)*(1-V(rx))*0.025*tanh(V(vro_l)/(50*0.025))
+Rro_off ro gnd 10Meg
+Biq vcc gnd I=0.5m*V(vok)
+.ends TUX_RI_RS485
+
+.subckt MAX485 ro re_b de di gnd a b vcc
+X1 ro re_b de di gnd a b vcc TUX_RI_RS485 tau_tx=10n Rin_bus=12k
+.ends MAX485
+
+.subckt MAX487 ro re_b de di gnd a b vcc
+X1 ro re_b de di gnd a b vcc TUX_RI_RS485 tau_tx=400n Rin_bus=48k
+.ends MAX487
+
+.subckt MAX1483 ro re_b de di gnd a b vcc
+X1 ro re_b de di gnd a b vcc TUX_RI_RS485 tau_tx=400n Rin_bus=96k
+.ends MAX1483
+
+.subckt MAX1487 ro re_b de di gnd a b vcc
+X1 ro re_b de di gnd a b vcc TUX_RI_RS485 tau_tx=250n Rin_bus=48k
+.ends MAX1487
+
+.subckt SN75176 ro re_b de di gnd a b vcc
+X1 ro re_b de di gnd a b vcc TUX_RI_RS485 tau_tx=15n Rin_bus=12k
+.ends SN75176
+
+* ---- Dual RS-232 driver/receiver core (MAX232 / MAX3232) ----
+* Pins: T1IN T2IN R1OUT R2OUT T1OUT T2OUT R1IN R2IN VCC GND
+.subckt TUX_RI_RS232_DUAL t1in t2in r1out r2out t1out t2out r1in r2in vcc gnd
++ params: Vswing=9.0 Vmin=4.2
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-{Vmin})/0.25))
+* Inverting TX drivers (slew-rate limited, Rout ~300 Ohm)
+Rt1in t1in vcc 400k
+Bt1_d t1_d 0 V=-V(vok)*{Vswing}*tanh((V(t1in,gnd)-1.4)/0.15)
+Rt1_f t1_d t1_f 1k
+Ct1_f t1_f 0 400p
+Et1 t1_src gnd t1_f 0 1
+Rt1_o t1_src t1out 300
+Rt2in t2in vcc 400k
+Bt2_d t2_d 0 V=-V(vok)*{Vswing}*tanh((V(t2in,gnd)-1.4)/0.15)
+Rt2_f t2_d t2_f 1k
+Ct2_f t2_f 0 400p
+Et2 t2_src gnd t2_f 0 1
+Rt2_o t2_src t2out 300
+* Inverting RX receivers with ~0.5 V hysteresis (Vit+ ~1.7 V, Vit- ~1.2 V, Rin=5k)
+Rr1in r1in gnd 5k
+Br1_c r1_d 0 V=0.5*(1-tanh((V(r1in,gnd)-(1.45+0.25*(2*V(r1_f)-1)))/0.06))
+Rr1_f r1_d r1_f 1k
+Cr1_f r1_f 0 50p
+Br1_o r1_drv gnd V=V(vok)*V(vcc,gnd)*V(r1_f)
+Rr1_o r1_drv r1out 100
+Rr2in r2in gnd 5k
+Br2_c r2_d 0 V=0.5*(1-tanh((V(r2in,gnd)-(1.45+0.25*(2*V(r2_f)-1)))/0.06))
+Rr2_f r2_d r2_f 1k
+Cr2_f r2_f 0 50p
+Br2_o r2_drv gnd V=V(vok)*V(vcc,gnd)*V(r2_f)
+Rr2_o r2_drv r2out 100
+Biq vcc gnd I=5m*V(vok)
+.ends TUX_RI_RS232_DUAL
+
+.subckt MAX232 t1in t2in r1out r2out t1out t2out r1in r2in vcc gnd
+X1 t1in t2in r1out r2out t1out t2out r1in r2in vcc gnd TUX_RI_RS232_DUAL Vswing=9.0 Vmin=4.2
+.ends MAX232
+
+.subckt MAX3232 t1in t2in r1out r2out t1out t2out r1in r2in vcc gnd
+X1 t1in t2in r1out r2out t1out t2out r1in r2in vcc gnd TUX_RI_RS232_DUAL Vswing=5.5 Vmin=2.7
+.ends MAX3232
+
+* ---- DS14C88: Quad CMOS RS-232 line driver (one section) ----
+* Pins: IN OUT VDD VSS GND
+.subckt DS14C88 in out vdd vss gnd
+Rin in gnd 100k
+Bin_s in_s 0 V=0.5*(1+tanh((V(in,gnd)-1.5)/0.15))
+Bdrv_d drv_d 0 V=(1-V(in_s))*(V(vdd,gnd)-0.5)+V(in_s)*(V(vss,gnd)+0.5)
+Rdrv drv_d drv_f 1k
+Cdrv drv_f 0 400p
+Eout out_i gnd drv_f 0 1
+Rout out_i out 300
+Biq_p vdd gnd I=0.5m*0.5*(1+tanh((V(vdd,gnd)-3.0)/0.4))
+Biq_n gnd vss I=0.5m*0.5*(1+tanh((V(gnd,vss)-3.0)/0.4))
+.ends DS14C88
+
+* ---- DS14C89: Quad CMOS RS-232 line receiver with hysteresis (one section) ----
+* Pins: IN OUT VCC GND
+.subckt DS14C89 in out vcc gnd
+Rin in gnd 5k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-3.5)/0.3))
+Bcmp cmp_d 0 V=0.5*(1-tanh((V(in,gnd)-(1.35+0.45*(2*V(cmp_f)-1)))/0.06))
+Rcmp cmp_d cmp_f 1k
+Ccmp cmp_f 0 50p
+Bout out_i gnd V=V(vok)*V(vcc,gnd)*V(cmp_f)
+Rout out_i out 100
+Biq vcc gnd I=0.5m*V(vok)
+.ends DS14C89
+
+* ---- AM26C32 / 26C32: Quad differential RS-422/RS-485 line receiver (one section) ----
+* Pins: INP INN EN EN_B OUT VCC GND
+* Output enabled when EN=H OR EN_B=L; High-Z when EN=L AND EN_B=H.
+.subckt AM26C32 inp inn en en_b out vcc gnd
+Rinp inp gnd 12k
+Rinn inn gnd 12k
+Ren en gnd 100k
+Renb en_b vcc 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-3.5)/0.3))
+Ben_h en_h 0 V=0.5*(1+tanh((V(en,gnd)-1.4)/0.15))
+Ben_bh en_bh 0 V=0.5*(1+tanh((V(en_b,gnd)-1.4)/0.15))
+Bena ena 0 V=V(vok)*(1-(1-V(en_h))*V(en_bh))
+Bcmp cmp_d 0 V=0.5*(1+tanh(V(inp,inn)/0.04))
+Rcmp cmp_d cmp 1k
+Ccmp cmp 0 15p
+Bvo_h vo_h 0 V=0.5*(V(vcc,out)+sqrt(V(vcc,out)**2+1e-6))
+Bvo_l vo_l 0 V=0.5*(V(out,gnd)+sqrt(V(out,gnd)**2+1e-6))
+Bo_h vcc out I=V(ena)*V(cmp)*0.025*tanh(V(vo_h)/(50*0.025))
+Bo_l out gnd I=V(ena)*(1-V(cmp))*0.025*tanh(V(vo_l)/(50*0.025))
+Ro_off out gnd 10Meg
+Biq vcc gnd I=1m*V(vok)
+.ends AM26C32
+
+.subckt 26C32 inp inn en en_b out vcc gnd
+X1 inp inn en en_b out vcc gnd AM26C32
+.ends 26C32
+
+* ============================================================================
+* 3. MIXED-SIGNAL / TELECOM / DISPLAY
+* ============================================================================
+
+* ---- MCP3008: 8-channel 10-bit SPI ADC behavioural model ----
+* Pins: CH0 CH1 CH2 CH3 CH4 CH5 CH6 CH7 VREF AGND DGND VDD CLK DIN DOUT CS_B
+.subckt MCP3008 ch0 ch1 ch2 ch3 ch4 ch5 ch6 ch7 vref agnd dgnd vdd clk din dout cs_b
+* Analog input sampling networks (~1k + 20pF S/H)
+Rch0 ch0 sh0 1k
+Cch0 sh0 agnd 20p
+Rlk0 ch0 agnd 10Meg
+Rch1 ch1 sh1 1k
+Cch1 sh1 agnd 20p
+Rlk1 ch1 agnd 10Meg
+Rch2 ch2 sh2 1k
+Cch2 sh2 agnd 20p
+Rlk2 ch2 agnd 10Meg
+Rch3 ch3 sh3 1k
+Cch3 sh3 agnd 20p
+Rlk3 ch3 agnd 10Meg
+Rch4 ch4 sh4 1k
+Cch4 sh4 agnd 20p
+Rlk4 ch4 agnd 10Meg
+Rch5 ch5 sh5 1k
+Cch5 sh5 agnd 20p
+Rlk5 ch5 agnd 10Meg
+Rch6 ch6 sh6 1k
+Cch6 sh6 agnd 20p
+Rlk6 ch6 agnd 10Meg
+Rch7 ch7 sh7 1k
+Cch7 sh7 agnd 20p
+Rlk7 ch7 agnd 10Meg
+Rvref vref agnd 5k
+Rgnd_tie agnd dgnd 1Meg
+* SPI digital pin loading
+Rclk clk dgnd 100k
+Cclk clk dgnd 5p
+Rdin din dgnd 100k
+Cdin din dgnd 5p
+Rcs cs_b vdd 100k
+Ccs cs_b dgnd 5p
+* Supply OK & active-LOW chip select
+Bvok vok 0 V=0.5*(1+tanh((V(vdd,dgnd)-2.4)/0.2))
+Bcs_en cs_en 0 V=V(vok)*0.5*(1-tanh((V(cs_b,dgnd)-0.5*V(vdd,dgnd))/0.15))
+* Behavioural MSB response on DOUT (CH0 vs VREF/2), tri-state on CS_B
+Bmsb msb_d 0 V=0.5*(1+tanh((V(sh0,agnd)-0.5*V(vref,agnd))/0.015))
+Rmsb msb_d msb 1k
+Cmsb msb 0 20p
+Bvo_h vo_h 0 V=0.5*(V(vdd,dout)+sqrt(V(vdd,dout)**2+1e-6))
+Bvo_l vo_l 0 V=0.5*(V(dout,dgnd)+sqrt(V(dout,dgnd)**2+1e-6))
+Bo_h vdd dout I=V(cs_en)*V(msb)*0.01*tanh(V(vo_h)/(100*0.01))
+Bo_l dout dgnd I=V(cs_en)*(1-V(msb))*0.01*tanh(V(vo_l)/(100*0.01))
+Ro_off dout dgnd 10Meg
+Biq vdd dgnd I=V(vok)*(1u+400u*V(cs_en))
+.ends MCP3008
+
+* ---- CM8870: DTMF receiver behavioural model ----
+* Pins: INP INN GS VREF STQ Q1 Q2 Q3 Q4 TOE VDD VSS
+.subckt CM8870 inp inn gs vref stq q1 q2 q3 q4 toe vdd vss
+Bvok vok 0 V=0.5*(1+tanh((V(vdd,vss)-3.5)/0.3))
+Bvs vs_pos 0 V=0.5*(V(vdd,vss)+sqrt(V(vdd,vss)**2+0.01))
+* Internal mid-rail reference VREF = VDD/2
+Bvref vref_i vss V=0.5*V(vdd,vss)
+Rvref vref_i vref 1k
+Cvref vref vss 10n
+* Differential input op-amp stage (INP, INN -> GS)
+Rinp inp vref 10Meg
+Rinn inn vref 10Meg
+Bop_g op_g 0 V=2000*V(inp,inn)
+Rop op_g op_f 1k
+Cop op_f 0 320n
+Bgs_i gs_i vss V=0.5*V(vdd,vss)+0.45*V(vs_pos)*tanh(V(op_f)/(0.45*V(vs_pos)))
+Rgs gs_i gs 100
+* Tone-valid envelope detector -> STQ
+Bamp amp_d 0 V=sqrt(V(gs,vref)**2+1e-6)
+Ramp amp_d env 1k
+Cenv env 0 1u
+Bstq_s stq_s 0 V=V(vok)*0.5*(1+tanh((V(env)-0.08)/0.015))
+Bstq_o stq_drv vss V=V(vdd,vss)*V(stq_s)
+Rstq stq_drv stq 200
+* 3-state outputs Q1..Q4 controlled by TOE (active-HIGH)
+Rtoe toe vss 100k
+Btoe toe_s 0 V=V(vok)*0.5*(1+tanh((V(toe,vss)-0.5*V(vdd,vss))/0.15))
+* Q1 = STQ, Q2 = 0, Q3 = STQ, Q4 = 0 when TOE=H; High-Z when TOE=L
+Bvq1_h vq1_h 0 V=0.5*(V(vdd,q1)+sqrt(V(vdd,q1)**2+1e-6))
+Bvq1_l vq1_l 0 V=0.5*(V(q1,vss)+sqrt(V(q1,vss)**2+1e-6))
+Bq1_h vdd q1 I=V(toe_s)*V(stq_s)*0.01*tanh(V(vq1_h)/(100*0.01))
+Bq1_l q1 vss I=V(toe_s)*(1-V(stq_s))*0.01*tanh(V(vq1_l)/(100*0.01))
+Rq1_off q1 vss 10Meg
+Bvq2_l vq2_l 0 V=0.5*(V(q2,vss)+sqrt(V(q2,vss)**2+1e-6))
+Bq2_l q2 vss I=V(toe_s)*0.01*tanh(V(vq2_l)/(100*0.01))
+Rq2_off q2 vss 10Meg
+Bvq3_h vq3_h 0 V=0.5*(V(vdd,q3)+sqrt(V(vdd,q3)**2+1e-6))
+Bvq3_l vq3_l 0 V=0.5*(V(q3,vss)+sqrt(V(q3,vss)**2+1e-6))
+Bq3_h vdd q3 I=V(toe_s)*V(stq_s)*0.01*tanh(V(vq3_h)/(100*0.01))
+Bq3_l q3 vss I=V(toe_s)*(1-V(stq_s))*0.01*tanh(V(vq3_l)/(100*0.01))
+Rq3_off q3 vss 10Meg
+Bvq4_l vq4_l 0 V=0.5*(V(q4,vss)+sqrt(V(q4,vss)**2+1e-6))
+Bq4_l q4 vss I=V(toe_s)*0.01*tanh(V(vq4_l)/(100*0.01))
+Rq4_off q4 vss 10Meg
+Biq vdd vss I=3m*V(vok)
+.ends CM8870
+
+* ---- MAX7219 / XD7219: 8-digit LED display driver behavioural model ----
+* Pins: DIN CLK LOAD DOUT ISET SEG_A SEG_B SEG_C SEG_D SEG_E SEG_F SEG_G SEG_DP
+*       DIG0 DIG1 DIG2 DIG3 DIG4 DIG5 DIG6 DIG7 VCC GND
+.subckt TUX_RI_LED_SEG iseg_t seg vcc gnd
+Bv_s v_s 0 V=0.5*(V(vcc,seg)+sqrt(V(vcc,seg)**2+1e-4))
+Bsrc vcc seg I=V(iseg_t)*tanh(V(v_s)/0.4)
+Rlk seg gnd 10Meg
+.ends TUX_RI_LED_SEG
+
+.subckt TUX_RI_LED_DIG vok dig gnd
+Bv_d v_d 0 V=0.5*(V(dig,gnd)+sqrt(V(dig,gnd)**2+1e-4))
+Bsnk dig gnd I=V(vok)*0.32*tanh(V(v_d)/(2.0*0.32))
+Rlk dig gnd 10Meg
+.ends TUX_RI_LED_DIG
+
+.subckt MAX7219 din clk load dout iset seg_a seg_b seg_c seg_d seg_e seg_f seg_g seg_dp
++ dig0 dig1 dig2 dig3 dig4 dig5 dig6 dig7 vcc gnd
+Rdin din gnd 100k
+Rclk clk gnd 100k
+Rload load gnd 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-3.5)/0.3))
+* DOUT shift-register buffer
+Bdout_d dout_d 0 V=V(vok)*V(vcc,gnd)*0.5*(1+tanh((V(din,gnd)-1.5)/0.15))
+Rdout_f dout_d dout_f 1k
+Cdout_f dout_f 0 20p
+Edout dout_i gnd dout_f 0 1
+Rdout dout_i dout 100
+* ISET reference (~1.2 V above GND); I_SEG = 100 * I_RSET (capped smoothly at 45 mA)
+Biset_v iset_r gnd V=1.2*V(vok)
+Viset iset iset_r 0
+Riset_lk iset gnd 10Meg
+Biseg_t iseg_t 0 V=V(vok)*0.045*tanh(100*0.5*(I(Viset)+sqrt(I(Viset)**2+1e-12))/0.045)
+* Segment current sources
+Xsa iseg_t seg_a vcc gnd TUX_RI_LED_SEG
+Xsb iseg_t seg_b vcc gnd TUX_RI_LED_SEG
+Xsc iseg_t seg_c vcc gnd TUX_RI_LED_SEG
+Xsd iseg_t seg_d vcc gnd TUX_RI_LED_SEG
+Xse iseg_t seg_e vcc gnd TUX_RI_LED_SEG
+Xsf iseg_t seg_f vcc gnd TUX_RI_LED_SEG
+Xsg iseg_t seg_g vcc gnd TUX_RI_LED_SEG
+Xsdp iseg_t seg_dp vcc gnd TUX_RI_LED_SEG
+* Digit sink drivers
+Xd0 vok dig0 gnd TUX_RI_LED_DIG
+Xd1 vok dig1 gnd TUX_RI_LED_DIG
+Xd2 vok dig2 gnd TUX_RI_LED_DIG
+Xd3 vok dig3 gnd TUX_RI_LED_DIG
+Xd4 vok dig4 gnd TUX_RI_LED_DIG
+Xd5 vok dig5 gnd TUX_RI_LED_DIG
+Xd6 vok dig6 gnd TUX_RI_LED_DIG
+Xd7 vok dig7 gnd TUX_RI_LED_DIG
+Biq vcc gnd I=2m*V(vok)
+.ends MAX7219
+
+.subckt XD7219 din clk load dout iset seg_a seg_b seg_c seg_d seg_e seg_f seg_g seg_dp
++ dig0 dig1 dig2 dig3 dig4 dig5 dig6 dig7 vcc gnd
+X1 din clk load dout iset seg_a seg_b seg_c seg_d seg_e seg_f seg_g seg_dp
++ dig0 dig1 dig2 dig3 dig4 dig5 dig6 dig7 vcc gnd MAX7219
+.ends XD7219
+
+* ============================================================================
+* 4. RTC & MEMORY BUS-LEVEL BEHAVIOURAL MODELS
+* ============================================================================
+
+* ---- DS1307: I2C Real-Time Clock with 1 Hz open-drain SQW output ----
+* Pins: X1 X2 VBAT GND SDA SCL SQW VCC
+.subckt DS1307 x1 x2 vbat gnd sda scl sqw vcc
+Cx1 x1 gnd 12.5p
+Cx2 x2 gnd 12.5p
+Rx1 x1 gnd 10Meg
+Rx2 x2 gnd 10Meg
+Csda sda gnd 5p
+Cscl scl gnd 5p
+Rsda sda gnd 10Meg
+Rscl scl gnd 10Meg
+* Power-fail switchover between VCC and VBAT
+Bmain main_ok 0 V=0.5*(1+tanh((V(vcc,gnd)-V(vbat,gnd)-0.25)/0.1))*0.5*(1+tanh((V(vcc,gnd)-3.5)/0.3))
+Bbat_ok bat_ok 0 V=(1-V(main_ok))*0.5*(1+tanh((V(vbat,gnd)-2.0)/0.2))
+Biq_vcc vcc gnd I=1.5m*V(main_ok)
+Biq_bat vbat gnd I=0.5u*V(bat_ok)
+* 1 Hz open-drain square-wave output (active when powered by VCC)
+Bsqw_s sqw_s 0 V=V(main_ok)*0.5*(1-tanh(20*sin(6.283185307*time)))
+Bvsqw vsqw 0 V=0.5*(V(sqw,gnd)+sqrt(V(sqw,gnd)**2+1e-6))
+Bsqw sqw gnd I=V(sqw_s)*0.01*tanh(V(vsqw)/(50*0.01))
+Rsqw_lk sqw gnd 10Meg
+.ends DS1307
+
+* ---- DS1302: 3-wire trickle-charge Real-Time Clock ----
+* Pins: VCC1 VCC2 X1 X2 GND CE IO SCLK
+.subckt DS1302 vcc1 vcc2 x1 x2 gnd ce io sclk
+Cx1 x1 gnd 6p
+Cx2 x2 gnd 6p
+Rx1 x1 gnd 10Meg
+Rx2 x2 gnd 10Meg
+* Power-fail switchover between VCC2 (primary) and VCC1 (backup)
+Bsel2 sel2 0 V=0.5*(1+tanh((V(vcc2,gnd)-V(vcc1,gnd)-0.2)/0.08))*0.5*(1+tanh((V(vcc2,gnd)-1.8)/0.2))
+Bsel1 sel1 0 V=(1-V(sel2))*0.5*(1+tanh((V(vcc1,gnd)-1.8)/0.2))
+Bvint vint 0 V=V(sel2)*V(vcc2,gnd)+V(sel1)*V(vcc1,gnd)
+Biq2 vcc2 gnd I=1.0m*V(sel2)+0.3u*(1-V(sel2))*0.5*(1+tanh((V(vcc2,gnd)-1.0)/0.2))
+Biq1 vcc1 gnd I=0.3m*V(sel1)+0.3u*(1-V(sel1))*0.5*(1+tanh((V(vcc1,gnd)-1.0)/0.2))
+* 3-wire bus loading (40k internal pull-downs on CE and SCLK)
+Rce ce gnd 40k
+Cce ce gnd 5p
+Rsclk sclk gnd 40k
+Csclk sclk gnd 5p
+Cio io gnd 5p
+Rio_lk io gnd 10Meg
+* Tri-state IO driven when CE=H
+Bce_s ce_s 0 V=0.5*(1+tanh((V(ce,gnd)-1.4)/0.15))*0.5*(1+tanh((V(vint)-1.8)/0.2))
+Bsclk_s sclk_s 0 V=0.5*(1+tanh((V(sclk,gnd)-1.4)/0.15))
+Bvio_h vio_h 0 V=0.5*((V(vint)-V(io,gnd))+sqrt((V(vint)-V(io,gnd))**2+1e-6))
+Bvio_l vio_l 0 V=0.5*(V(io,gnd)+sqrt(V(io,gnd)**2+1e-6))
+Bio_h gnd io I=V(ce_s)*V(sclk_s)*0.01*tanh(V(vio_h)/(100*0.01))
+Bio_l io gnd I=V(ce_s)*(1-V(sclk_s))*0.01*tanh(V(vio_l)/(100*0.01))
+.ends DS1302
+
+* ---- I2C EEPROM core (AT24C01..AT24C128) ----
+* Pins: A0 A1 A2 WP SDA SCL VCC GND
+.subckt TUX_RI_I2C_EEPROM a0 a1 a2 wp sda scl vcc gnd params: Cin=6p Iq_act=1m Iq_stby=1u
+Ca0 a0 gnd 5p
+Ra0 a0 gnd 10Meg
+Ca1 a1 gnd 5p
+Ra1 a1 gnd 10Meg
+Ca2 a2 gnd 5p
+Ra2 a2 gnd 10Meg
+Cwp wp gnd 5p
+Rwp wp gnd 10Meg
+Csda sda gnd {Cin}
+Rsda sda gnd 10Meg
+Cscl scl gnd {Cin}
+Rscl scl gnd 10Meg
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-1.7)/0.15))
+* Open-drain ACK pull-down on SDA when SCL is LOW; High-Z when SCL is HIGH (idle)
+Back ack_s 0 V=V(vok)*0.5*(1-tanh((V(scl,gnd)-0.8)/0.15))
+Bvsda vsda 0 V=0.5*(V(sda,gnd)+sqrt(V(sda,gnd)**2+1e-6))
+Bsda sda gnd I=V(ack_s)*0.01*tanh(V(vsda)/(80*0.01))
+Biq vcc gnd I=V(vok)*({Iq_stby}+{Iq_act}*V(ack_s))
+.ends TUX_RI_I2C_EEPROM
+
+.subckt AT24C01 a0 a1 a2 wp sda scl vcc gnd
+X1 a0 a1 a2 wp sda scl vcc gnd TUX_RI_I2C_EEPROM Cin=6p Iq_act=1.0m Iq_stby=1u
+.ends AT24C01
+
+.subckt AT24C02 a0 a1 a2 wp sda scl vcc gnd
+X1 a0 a1 a2 wp sda scl vcc gnd TUX_RI_I2C_EEPROM Cin=6p Iq_act=1.0m Iq_stby=1u
+.ends AT24C02
+
+.subckt AT24C04 a0 a1 a2 wp sda scl vcc gnd
+X1 a0 a1 a2 wp sda scl vcc gnd TUX_RI_I2C_EEPROM Cin=6p Iq_act=1.0m Iq_stby=1u
+.ends AT24C04
+
+.subckt AT24C32 a0 a1 a2 wp sda scl vcc gnd
+X1 a0 a1 a2 wp sda scl vcc gnd TUX_RI_I2C_EEPROM Cin=8p Iq_act=1.5m Iq_stby=2u
+.ends AT24C32
+
+.subckt AT24C64 a0 a1 a2 wp sda scl vcc gnd
+X1 a0 a1 a2 wp sda scl vcc gnd TUX_RI_I2C_EEPROM Cin=8p Iq_act=1.5m Iq_stby=2u
+.ends AT24C64
+
+.subckt AT24C128 a0 a1 a2 wp sda scl vcc gnd
+X1 a0 a1 a2 wp sda scl vcc gnd TUX_RI_I2C_EEPROM Cin=8p Iq_act=2.0m Iq_stby=2u
+.ends AT24C128
+
+* ---- 93C46: Microwire 1-kbit EEPROM ----
+* Pins: CS SK DI DO VCC GND
+.subckt 93C46 cs sk di do vcc gnd
+Rcs cs gnd 100k
+Ccs cs gnd 5p
+Rsk sk gnd 100k
+Csk sk gnd 5p
+Rdi di gnd 100k
+Cdi di gnd 5p
+Cdo do gnd 6p
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-2.2)/0.2))
+Bcs_s cs_s 0 V=V(vok)*0.5*(1+tanh((V(cs,gnd)-1.4)/0.15))
+Bdi_d di_d 0 V=0.5*(1+tanh((V(di,gnd)-1.4)/0.15))
+Rdi_f di_d di_f 1k
+Cdi_f di_f 0 50p
+Bvdo_h vdo_h 0 V=0.5*(V(vcc,do)+sqrt(V(vcc,do)**2+1e-6))
+Bvdo_l vdo_l 0 V=0.5*(V(do,gnd)+sqrt(V(do,gnd)**2+1e-6))
+Bdo_h vcc do I=V(cs_s)*V(di_f)*0.01*tanh(V(vdo_h)/(100*0.01))
+Bdo_l do gnd I=V(cs_s)*(1-V(di_f))*0.01*tanh(V(vdo_l)/(100*0.01))
+Rdo_off do gnd 10Meg
+Biq vcc gnd I=V(vok)*(1u+1m*V(cs_s))
+.ends 93C46
+
+* ---- Parallel Memory tri-state output bit helper ----
+.subckt TUX_RI_PAR_BIT en val dout vcc gnd
+Bvh vh 0 V=0.5*(V(vcc,dout)+sqrt(V(vcc,dout)**2+1e-6))
+Bvl vl 0 V=0.5*(V(dout,gnd)+sqrt(V(dout,gnd)**2+1e-6))
+Bh vcc dout I=V(en)*V(val)*0.02*tanh(V(vh)/(60*0.02))
+Bl dout gnd I=V(en)*(1-V(val))*0.02*tanh(V(vl)/(60*0.02))
+Roff dout gnd 10Meg
+Cout dout gnd 8p
+.ends TUX_RI_PAR_BIT
+
+* ---- Parallel EPROM core (27C32, 27C64, 27C1001) ----
+* Pins: CE_B OE_B A0 A1 A2 A3 D0 D1 D2 D3 D4 D5 D6 D7 VCC GND
+* Active when CE_B=0 & OE_B=0: D0..D3 = A0..A3, D4..D7 = ~A0..~A3; High-Z otherwise.
+.subckt TUX_RI_PAR_ROM ce_b oe_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd
++ params: Iq_act=20m Iq_stby=100u
+Rce ce_b vcc 100k
+Roe oe_b vcc 100k
+Ra0 a0 gnd 100k
+Ra1 a1 gnd 100k
+Ra2 a2 gnd 100k
+Ra3 a3 gnd 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-3.5)/0.3))
+Bce ce_en 0 V=V(vok)*0.5*(1-tanh((V(ce_b,gnd)-1.4)/0.15))
+Boe oe_en 0 V=0.5*(1-tanh((V(oe_b,gnd)-1.4)/0.15))
+Bdrv drv_en 0 V=V(ce_en)*V(oe_en)
+Ba0 a0_s 0 V=0.5*(1+tanh((V(a0,gnd)-1.4)/0.15))
+Ba1 a1_s 0 V=0.5*(1+tanh((V(a1,gnd)-1.4)/0.15))
+Ba2 a2_s 0 V=0.5*(1+tanh((V(a2,gnd)-1.4)/0.15))
+Ba3 a3_s 0 V=0.5*(1+tanh((V(a3,gnd)-1.4)/0.15))
+Bna0 na0_s 0 V=1-V(a0_s)
+Bna1 na1_s 0 V=1-V(a1_s)
+Bna2 na2_s 0 V=1-V(a2_s)
+Bna3 na3_s 0 V=1-V(a3_s)
+Xd0 drv_en a0_s d0 vcc gnd TUX_RI_PAR_BIT
+Xd1 drv_en a1_s d1 vcc gnd TUX_RI_PAR_BIT
+Xd2 drv_en a2_s d2 vcc gnd TUX_RI_PAR_BIT
+Xd3 drv_en a3_s d3 vcc gnd TUX_RI_PAR_BIT
+Xd4 drv_en na0_s d4 vcc gnd TUX_RI_PAR_BIT
+Xd5 drv_en na1_s d5 vcc gnd TUX_RI_PAR_BIT
+Xd6 drv_en na2_s d6 vcc gnd TUX_RI_PAR_BIT
+Xd7 drv_en na3_s d7 vcc gnd TUX_RI_PAR_BIT
+Biq vcc gnd I=V(vok)*({Iq_stby}+{Iq_act}*V(ce_en))
+.ends TUX_RI_PAR_ROM
+
+.subckt 27C32 ce_b oe_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd
+X1 ce_b oe_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd TUX_RI_PAR_ROM Iq_act=20m Iq_stby=100u
+.ends 27C32
+
+.subckt 27C64 ce_b oe_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd
+X1 ce_b oe_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd TUX_RI_PAR_ROM Iq_act=20m Iq_stby=100u
+.ends 27C64
+
+.subckt 27C1001 ce_b oe_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd
+X1 ce_b oe_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd TUX_RI_PAR_ROM Iq_act=25m Iq_stby=100u
+.ends 27C1001
+
+* ---- Parallel EEPROM/Flash core (28C256, 28F020) ----
+* Pins: CE_B OE_B WE_B A0 A1 A2 A3 D0 D1 D2 D3 D4 D5 D6 D7 VCC GND
+* Active when CE_B=0 & OE_B=0 & WE_B=1: D0..D3 = A0..A3, D4..D7 = ~A0..~A3; High-Z otherwise.
+.subckt TUX_RI_PAR_RW ce_b oe_b we_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd
++ params: Iq_act=25m Iq_stby=100u
+Rce ce_b vcc 100k
+Roe oe_b vcc 100k
+Rwe we_b vcc 100k
+Ra0 a0 gnd 100k
+Ra1 a1 gnd 100k
+Ra2 a2 gnd 100k
+Ra3 a3 gnd 100k
+Bvok vok 0 V=0.5*(1+tanh((V(vcc,gnd)-3.5)/0.3))
+Bce ce_en 0 V=V(vok)*0.5*(1-tanh((V(ce_b,gnd)-1.4)/0.15))
+Boe oe_en 0 V=0.5*(1-tanh((V(oe_b,gnd)-1.4)/0.15))
+Bwe we_hi 0 V=0.5*(1+tanh((V(we_b,gnd)-1.4)/0.15))
+Bdrv drv_en 0 V=V(ce_en)*V(oe_en)*V(we_hi)
+Ba0 a0_s 0 V=0.5*(1+tanh((V(a0,gnd)-1.4)/0.15))
+Ba1 a1_s 0 V=0.5*(1+tanh((V(a1,gnd)-1.4)/0.15))
+Ba2 a2_s 0 V=0.5*(1+tanh((V(a2,gnd)-1.4)/0.15))
+Ba3 a3_s 0 V=0.5*(1+tanh((V(a3,gnd)-1.4)/0.15))
+Bna0 na0_s 0 V=1-V(a0_s)
+Bna1 na1_s 0 V=1-V(a1_s)
+Bna2 na2_s 0 V=1-V(a2_s)
+Bna3 na3_s 0 V=1-V(a3_s)
+Xd0 drv_en a0_s d0 vcc gnd TUX_RI_PAR_BIT
+Xd1 drv_en a1_s d1 vcc gnd TUX_RI_PAR_BIT
+Xd2 drv_en a2_s d2 vcc gnd TUX_RI_PAR_BIT
+Xd3 drv_en a3_s d3 vcc gnd TUX_RI_PAR_BIT
+Xd4 drv_en na0_s d4 vcc gnd TUX_RI_PAR_BIT
+Xd5 drv_en na1_s d5 vcc gnd TUX_RI_PAR_BIT
+Xd6 drv_en na2_s d6 vcc gnd TUX_RI_PAR_BIT
+Xd7 drv_en na3_s d7 vcc gnd TUX_RI_PAR_BIT
+Biq vcc gnd I=V(vok)*({Iq_stby}+{Iq_act}*V(ce_en))
+.ends TUX_RI_PAR_RW
+
+.subckt 28C256 ce_b oe_b we_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd
+X1 ce_b oe_b we_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd TUX_RI_PAR_RW Iq_act=25m Iq_stby=100u
+.ends 28C256
+
+.subckt 28F020 ce_b oe_b we_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd
+X1 ce_b oe_b we_b a0 a1 a2 a3 d0 d1 d2 d3 d4 d5 d6 d7 vcc gnd TUX_RI_PAR_RW Iq_act=30m Iq_stby=100u
+.ends 28F020
